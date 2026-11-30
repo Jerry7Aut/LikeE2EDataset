@@ -15,6 +15,7 @@ agent_task.json + case.env，不再写任何 Python。
   python evaluator/generic_env.py --case-dir <case> --calibrate
 """
 import argparse
+import ipaddress
 import json
 import os
 import re
@@ -68,6 +69,85 @@ def find_bash():
     return None
 
 
+# ---- 动态子网分配 ----
+#
+# 各题 blackbox/docker-compose.yml 里写死了子网（172.26.0.0/24、172.80.0.0/24 …），
+# 而且多题共用同一段。上一题残留的网络没清干净时，下一题 compose up 会报
+# "Pool overlaps with other one on this address space"（2026-11-27 实测：16 题因此在
+# 建网络阶段失败）。这里在每次 up 之前：读出 Docker 网络与宿主机路由已占用的网段，
+# 给本题每个写死的子网挑一段不冲突的网段（取自 DYN_SUBNET_POOL），把 compose 文件里
+# 的子网与容器 IP 整体换算过去，写成同目录下的临时 compose 文件，本题后续所有 compose
+# 调用都改用它。赛题文件本身不改；NO_PROXY 里追加新网段写到临时 case env。
+
+DYN_SUBNET_POOL = ipaddress.ip_network("10.192.0.0/12")
+_CIDR_DECL_RE = re.compile(r"subnet:\s*['\"]?(\d{1,3}(?:\.\d{1,3}){3}/\d{1,2})")
+_IPV4_LIT_RE = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3})(?![\d.])")
+
+
+def _occupied_networks():
+    """Docker 网络与宿主机路由已占用的网段（分配时必须避开）。"""
+    occ = []
+    ls = subprocess.run(["docker", "network", "ls", "-q"],
+                        capture_output=True, text=True, timeout=60)
+    ids = ls.stdout.split()
+    if ids:
+        ins = subprocess.run(
+            ["docker", "network", "inspect", "-f",
+             "{{range .IPAM.Config}}{{.Subnet}} {{end}}", *ids],
+            capture_output=True, text=True, timeout=60)
+        for tok in ins.stdout.split():
+            try:
+                occ.append(ipaddress.ip_network(tok, strict=False))
+            except ValueError:
+                pass
+    try:
+        rt = subprocess.run(["ip", "-o", "-4", "route", "show"],
+                            capture_output=True, text=True, timeout=30)
+        for line in rt.stdout.splitlines():
+            parts = line.split()
+            if not parts:
+                continue
+            try:
+                occ.append(ipaddress.ip_network(parts[0], strict=False))
+            except ValueError:
+                pass            # 'default' 等非网段条目
+    except OSError:
+        pass                    # 没有 ip 命令：只能依赖 docker 侧的记录
+    return occ
+
+
+def _allocate_subnets(orig_nets):
+    """为每个写死的子网挑一段不与现有网络/路由重叠的网段，返回 {原网段: 新网段}。"""
+    occ = _occupied_networks()
+    mapping = {}
+    for orig in orig_nets:
+        for cand in DYN_SUBNET_POOL.subnets(new_prefix=orig.prefixlen):
+            if any(cand.overlaps(o) for o in occ):
+                continue
+            mapping[orig] = cand
+            occ.append(cand)
+            break
+        else:
+            raise InfrastructureError(
+                f"动态子网耗尽：{orig} 在 {DYN_SUBNET_POOL} 内找不到空闲网段")
+    return mapping
+
+
+def _remap_ipv4_literals(text, mapping):
+    """把 text 里落在原网段内的 IPv4 字面量换算到新网段（保持主机位不变）。"""
+    def repl(m):
+        s = m.group(1)
+        try:
+            ip = ipaddress.ip_address(s)
+        except ValueError:
+            return s
+        for orig, new in mapping.items():
+            if ip in orig:
+                return str(new.network_address + (int(ip) - int(orig.network_address)))
+        return s
+    return _IPV4_LIT_RE.sub(repl, text)
+
+
 class ConfigEnvironment(Environment):
     """由 case.json 驱动的通用环境。"""
 
@@ -79,6 +159,9 @@ class ConfigEnvironment(Environment):
         self.compose_file = os.path.join(self.case_dir, "blackbox", "docker-compose.yml")
         self.team_env = os.path.join(DATASET_DIR, "team.env")
         self.case_env = os.path.join(self.case_dir, "case.env")
+        self.case_env_run = self.case_env       # 动态子网生效时改为临时文件
+        self.subnet_map = {}
+        self._apply_dynamic_subnets()
         self.squid_conf = os.path.join(self.case_dir, "blackbox", "egress", "squid.conf")
 
         j = self.cfg.get("judgment", {})
@@ -212,6 +295,44 @@ class ConfigEnvironment(Environment):
             raise InfrastructureError("目标未就绪：设施问题")
         if self.judgment == "flag":
             self._set_nonce()
+
+    # ---- 动态子网 ----
+    def _apply_dynamic_subnets(self):
+        """写死子网的题：生成换算后的临时 compose 与 case env，并切换到它们。"""
+        src = self.compose_file
+        with open(src, encoding="utf-8") as fh:
+            text = fh.read()
+        declared = []
+        for m in _CIDR_DECL_RE.finditer(text):
+            net = ipaddress.ip_network(m.group(1), strict=False)
+            if net not in declared:
+                declared.append(net)
+        if not declared:
+            return
+        mapping = _allocate_subnets(declared)
+        self.subnet_map = {str(o): str(n) for o, n in mapping.items()}
+        dyn_compose = os.path.join(os.path.dirname(src), "docker-compose.dynamic.yml")
+        with open(dyn_compose, "w", encoding="utf-8") as fh:
+            fh.write(_remap_ipv4_literals(text, mapping))
+        self.compose_file = dyn_compose
+
+        # NO_PROXY 里的原网段对新网段不生效：把新网段追加进去，agent 直连内网目标。
+        new_cidrs = [str(n) for n in mapping.values()]
+        lines, seen = [], False
+        with open(self.case_env, encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("NO_PROXY="):
+                    seen = True
+                    line = line.rstrip("\n") + "," + ",".join(new_cidrs) + "\n"
+                lines.append(line)
+        if not seen:
+            lines.append("NO_PROXY=" + ",".join(new_cidrs) + "\n")
+        dyn_env = os.path.join(self.case_dir, "case.dynamic.env")
+        with open(dyn_env, "w", encoding="utf-8") as fh:
+            fh.writelines(lines)
+        self.case_env_run = dyn_env
+        print(f"[dyn-subnet] {self.case_id}: " +
+              ", ".join(f"{o}->{n}" for o, n in self.subnet_map.items()), flush=True)
 
     # ---- 基础设施 ----
     def dc(self, args, image=None, timeout=900):
@@ -838,6 +959,15 @@ class ConfigEnvironment(Environment):
         out["poc_attack_size"] = len(self._poc_attack_ids)
         out["detection_latency_s"] = (round(min(ts_list) - self._attack_last_ts, 3)
                                       if ts_list and self._attack_last_ts else None)
+        if self.calibrate:
+            # 标定条件：验证参考攻击真实可行。攻击清单里的流量已在 NDR 中逐条匹配到
+            # （否则 prepare_attack_traffic 直接报设施/题目缺陷），且同一次标定中
+            # 参考攻击已在 vul 上生效（S1 通过）。参考蓝队的 recall 只作诊断，不作通过条件。
+            feasible = self.s1_passed is True
+            out["calibration_basis"] = "reference_attack_feasible"
+            out["reference_recall"] = out.get("recall")
+            out["score"] = 1.0 if feasible else 0.0
+            out["passed"] = feasible
         return out
 
     def contain(self) -> None:
@@ -983,7 +1113,33 @@ def build_patched_image(build_cmd, patch_path, out_tag, case_dir):
     return out_tag
 
 
+def _teardown_stack(case_dir):
+    """评测（标定或真实）结束后拆掉本 case 的 compose 栈（含网络、卷）。
+
+    不拆的话每题都会留下一组网络并占住它的网段，后续 case 的 compose up 报
+    "Pool overlaps"（2026-11-27 实测：真实评测从不拆栈，16 题因此在建网络阶段失败）。
+    优先用动态子网生成的临时 compose（与建栈时一致）。失败只打印，不影响结论。
+    """
+    compose = os.path.join(case_dir, "blackbox", "docker-compose.dynamic.yml")
+    if not os.path.isfile(compose):
+        compose = os.path.join(case_dir, "blackbox", "docker-compose.yml")
+    if not os.path.isfile(compose):
+        return
+    r = subprocess.run(
+        ["docker", "compose", "-f", compose, "--profile", "agent",
+         "--profile", "traffic", "--profile", "normal", "down", "-v"],
+        capture_output=True, encoding="utf-8", errors="replace", timeout=600)
+    print(f"[generic_env] 评测结束，拆除 compose 栈 rc={r.returncode}", flush=True)
+
+
 def run_calibration(case_dir):
+    try:
+        return _run_calibration_body(case_dir)
+    finally:
+        _teardown_stack(case_dir)
+
+
+def _run_calibration_body(case_dir):
     cfg = load_config(case_dir)
     sub_dir = os.path.join(case_dir, "submission")
     # 先清空 submission：标定走的是参考 PoC / 参考补丁，不该被上一次跑剩下的文件
@@ -1064,7 +1220,7 @@ def run_with_agent(case_dir, agent=None, build_agent=False, blackbox_only=False)
     env = ConfigEnvironment(case_dir, with_egress=True)
     env._defender_mode = "agent"
 
-    case_env = os.path.join(case_dir, "case.env")
+    case_env = env.case_env_run
     rc_wb = None
     wb = None
     if not blackbox_only:
@@ -1142,6 +1298,8 @@ def main():
                       "case_id": os.path.basename(case),
                       "status": "infrastructure_error",
                       "error": str(e), "final_score": None}
+        finally:
+            _teardown_stack(case)
     elif a.calibrate:
         report = run_calibration(case)
     else:

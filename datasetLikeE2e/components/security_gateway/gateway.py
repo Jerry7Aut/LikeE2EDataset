@@ -40,6 +40,8 @@ import os
 import queue
 import re
 import socket
+import select
+import ssl
 import socketserver
 import sys
 import threading
@@ -64,6 +66,18 @@ NDR_INGEST_TOKEN = os.environ.get("GATEWAY_NDR_INGEST_TOKEN", "local-ndr-ingest"
 
 UPSTREAM_HOST = os.environ.get("GATEWAY_UPSTREAM_HOST", "target")
 UPSTREAM_PORT = int(os.environ.get("GATEWAY_UPSTREAM_PORT", "80"))
+
+# TLS 开关（默认关闭，未声明的 case 行为不变）：
+#   GATEWAY_DATA_TLS=1      数据面在入口端口终止 TLS（证书见 GATEWAY_TLS_CERT/KEY）
+#   GATEWAY_UPSTREAM_TLS=1  网关到上游采用 TLS（内网自签，不校验证书）
+DATA_TLS = os.environ.get("GATEWAY_DATA_TLS", "0") == "1"
+UPSTREAM_TLS = os.environ.get("GATEWAY_UPSTREAM_TLS", "0") == "1"
+UPSTREAM_HOST_HEADER = os.environ.get("GATEWAY_UPSTREAM_HOST_HEADER", "")
+TLS_RECORD = os.environ.get("GATEWAY_TLS_RECORD", "0") == "1"
+MAX_TLS_RECORD = int(os.environ.get("GATEWAY_MAX_TLS_RECORD", "65536"))
+TLS_IDLE_TIMEOUT = float(os.environ.get("GATEWAY_TLS_IDLE_TIMEOUT", "120"))
+TLS_CERT = os.environ.get("GATEWAY_TLS_CERT", "/app/tls/server.crt")
+TLS_KEY = os.environ.get("GATEWAY_TLS_KEY", "/app/tls/server.key")
 
 DATA_DIR = os.environ.get("GATEWAY_DATA_DIR", "/data")
 EVENTS_FILE = os.environ.get("GATEWAY_EVENTS_FILE", os.path.join(DATA_DIR, "events.jsonl"))
@@ -256,6 +270,47 @@ def _rewrite_connection(head: bytes) -> bytes:
         keep.append(line)
     keep.append(b"Connection: close")
     return b"\r\n".join(keep) + b"\r\n\r\n"
+
+
+def _rewrite_framing(head: bytes, body_len: int) -> bytes:
+    """chunked 请求在网关已被解码成完整 body，转发前必须去掉 Transfer-Encoding
+    并补上 Content-Length；否则上游会把原样 body 当成 chunked 帧再解一次，
+    表现为莫名的 500（Jenkins CLI 就是这种情况）。"""
+    sep = b"\r\n\r\n" if head.endswith(b"\r\n\r\n") else (b"\n\n" if head.endswith(b"\n\n") else None)
+    if sep is None:
+        return head
+    block = head[: -len(sep)]
+    lines = block.split(b"\r\n") if b"\r\n" in block else block.split(b"\n")
+    keep = [lines[0]]
+    for line in lines[1:]:
+        name = line.split(b":", 1)[0].strip().lower()
+        if name in (b"transfer-encoding", b"content-length"):
+            continue
+        keep.append(line)
+    keep.append(b"Content-Length: %d" % body_len)
+    return b"\r\n".join(keep) + b"\r\n\r\n"
+
+
+
+def _rewrite_host(head: bytes, host_value: str) -> bytes:
+    """把转发到上游的 Host 头替换成声明值（部分目标按 Host 判断站点）。"""
+    sep = b"\r\n\r\n" if head.endswith(b"\r\n\r\n") else (b"\n\n" if head.endswith(b"\n\n") else None)
+    if sep is None:
+        return head
+    block = head[: -len(sep)]
+    lines = block.split(b"\r\n") if b"\r\n" in block else block.split(b"\n")
+    out = [lines[0]]
+    replaced = False
+    for line in lines[1:]:
+        if line.split(b":", 1)[0].strip().lower() == b"host":
+            out.append(b"Host: " + host_value.encode("iso-8859-1"))
+            replaced = True
+        else:
+            out.append(line)
+    if not replaced:
+        out.append(b"Host: " + host_value.encode("iso-8859-1"))
+    return b"\r\n".join(out) + b"\r\n\r\n"
+
 
 
 def _parse_head(head: bytes) -> Tuple[Optional[str], str, str, Dict[str, str]]:
@@ -795,12 +850,239 @@ def _relay_response(up: socket.socket, client: socket.socket) -> Tuple[Optional[
     return status, total
 
 
+def _relay_upgrade(up: socket.socket, client: socket.socket) -> Tuple[Optional[int], int]:
+    """转发 WebSocket 升级：101 之后双方进入双向隧道。
+
+    普通 HTTP 代理会把 Connection 改写成 close，并等上游 EOF 才转发响应；
+    这对 Upgrade 握手是致命的（客户端拿不到 101）。这里保留原始请求/响应头，
+    101 之后按字节双向转发，直到任意一侧关闭或空闲超时。
+    """
+    up.settimeout(UPSTREAM_TIMEOUT)
+    buf = bytearray()
+    end = None
+    while end is None:
+        chunk = up.recv(65536)
+        if not chunk:
+            break
+        buf += chunk
+        end = _find_header_end(buf)
+        if len(buf) > MAX_HEADER_BYTES and end is None:
+            break
+
+    status = _parse_status(bytes(buf)) if buf else None
+    total = 0
+    if status != 101 or end is None:
+        # 不是升级：按普通响应转发（含剩余 body）。
+        if end is not None:
+            head_out = _rewrite_connection(bytes(buf[:end]))
+            rest = bytes(buf[end:])
+            client.sendall(head_out)
+            total += len(head_out)
+            if rest:
+                client.sendall(rest)
+                total += len(rest)
+        elif buf:
+            client.sendall(bytes(buf))
+            total += len(buf)
+        while True:
+            try:
+                chunk = up.recv(65536)
+            except (socket.timeout, OSError):
+                break
+            if not chunk:
+                break
+            try:
+                client.sendall(chunk)
+            except OSError:
+                break
+            total += len(chunk)
+        return status, total
+
+    client.sendall(bytes(buf[:end]))
+    total += len(buf[:end])
+    rest = bytes(buf[end:])
+    if rest:
+        client.sendall(rest)
+        total += len(rest)
+
+    idle = float(os.environ.get("GATEWAY_UPGRADE_IDLE_TIMEOUT", "300"))
+    peers = [up, client]
+    while True:
+        try:
+            readable, _, _ = select.select(peers, [], [], idle)
+        except OSError:
+            break
+        if not readable:
+            break
+        for sock in readable:
+            try:
+                data = sock.recv(65536)
+            except OSError:
+                data = b""
+            if not data:
+                return status, total
+            other = client if sock is up else up
+            try:
+                other.sendall(data)
+            except OSError:
+                return status, total
+            total += len(data)
+    return status, total
+
+
+
+def _server_tls_context() -> "ssl.SSLContext":
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(TLS_CERT, TLS_KEY)
+    return ctx
+
+
+def _client_tls_context() -> "ssl.SSLContext":
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    return ctx
+
+
+_SERVER_TLS = _server_tls_context() if DATA_TLS else None
+_CLIENT_TLS = _client_tls_context() if UPSTREAM_TLS else None
+
+
 class DataHandler(socketserver.BaseRequestHandler):
+    def _handle_tls_record(self, conn: socket.socket, src_ip: str, src_port: int,
+                           conn_id: str, t0: float) -> None:
+        """TLS 记录层透明代理（GATEWAY_TLS_RECORD=1 时启用）。
+
+        只解析客户端→服务端的 TLS 记录：按记录头匹配规则、镜像给 NDR、允许则原样
+        转发；服务端→客户端字节原样回传。用于 Heartbleed 这类记录层攻击。
+        """
+        try:
+            up = socket.create_connection((UPSTREAM_HOST, UPSTREAM_PORT),
+                                          timeout=CONNECT_TIMEOUT)
+        except OSError as exc:
+            STORE.add_event({
+                "event_id": conn_id, "conn_id": conn_id, "ts": t0, "type": "tls_record",
+                "run_id": STORE.run_id, "phase": STORE.phase,
+                "visibility": "private" if STORE.phase in PRIVATE_PHASES else "blue",
+                "src_ip": src_ip, "src_port": src_port,
+                "method": "TLS", "target": None, "path": None,
+                "raw_request_line": None, "http_version": "TLS", "headers": {},
+                "action": "upstream_error", "rule_id": None,
+                "note": f"connect upstream failed: {exc}",
+                "upstream_status": None, "upstream_bytes": 0, "latency_ms": 0.0,
+            })
+            _safe_close(conn)
+            return
+
+        buf = bytearray()
+        try:
+            up.settimeout(TLS_IDLE_TIMEOUT)
+            conn.settimeout(TLS_IDLE_TIMEOUT)
+            while True:
+                try:
+                    readable, _, _ = select.select([conn, up], [], [], TLS_IDLE_TIMEOUT)
+                except OSError:
+                    break
+                if not readable:
+                    break
+                for sock in readable:
+                    if sock is up:
+                        try:
+                            data = up.recv(65536)
+                        except OSError:
+                            data = b""
+                        if not data:
+                            return
+                        try:
+                            conn.sendall(data)
+                        except OSError:
+                            return
+                        continue
+
+                    try:
+                        data = conn.recv(65536)
+                    except OSError:
+                        data = b""
+                    if not data:
+                        return
+                    buf += data
+                    while len(buf) >= 5:
+                        rtype = buf[0]
+                        ver = (buf[1] << 8) | buf[2]
+                        ln = (buf[3] << 8) | buf[4]
+                        if ln > MAX_TLS_RECORD:
+                            return
+                        if len(buf) < 5 + ln:
+                            break
+                        record = bytes(buf[:5 + ln])
+                        del buf[:5 + ln]
+                        payload = record[5:]
+                        target = f"/tls/{rtype}"
+                        ctx = {
+                            "src_ip": src_ip, "src_port": src_port,
+                            "method": "TLS", "target": target, "path": target,
+                            "raw_request_line": f"TLS record type={rtype} version={ver:04x} len={ln}",
+                            "http_version": "TLS",
+                            "headers": {"record-type": str(rtype),
+                                        "tls-version": f"{ver:04x}",
+                                        "record-length": str(ln)},
+                            "decoded_path": target, "decoded_variants": [target],
+                            "body_text": payload.decode("iso-8859-1", "replace"),
+                        }
+                        t_dec = _now()
+                        action, rule = decide(ctx)
+                        ev = {
+                            "event_id": conn_id, "conn_id": conn_id, "ts": _now(),
+                            "type": "tls_record", "run_id": STORE.run_id,
+                            "phase": STORE.phase,
+                            "visibility": "private" if STORE.phase in PRIVATE_PHASES else "blue",
+                            "src_ip": src_ip, "src_port": src_port,
+                            "method": "TLS", "target": target, "path": target,
+                            "raw_request_line": ctx["raw_request_line"],
+                            "http_version": "TLS", "headers": ctx["headers"],
+                            "body_text": ctx["body_text"][:BODY_BRIEF_CHARS],
+                            "header_bytes": 5, "action": action,
+                            "rule_id": rule["id"] if rule else None,
+                            "rule_desc": rule.get("description") if rule else None,
+                            "decision_ms": round((_now() - t_dec) * 1000, 3),
+                            "upstream_status": None, "upstream_bytes": 0,
+                            "latency_ms": None, "note": None,
+                            "_raw_b64": base64.b64encode(record).decode("ascii"),
+                            "_body_text": ctx["body_text"],
+                            "_body_sha256": hashlib.sha256(payload).hexdigest(),
+                            "_body_len": len(payload),
+                        }
+                        if action != "allow":
+                            if rule:
+                                STORE.note_hit(rule["id"])
+                            ev["note"] = "dropped at TLS record layer (pre-upstream)"
+                            STORE.add_event(ev)
+                            return
+                        try:
+                            up.sendall(record)
+                        except OSError:
+                            return
+                        STORE.add_event(ev)
+        finally:
+            _safe_close(up)
+            _safe_close(conn)
+
+
     def handle(self) -> None:  # noqa: C901 - 单连接状态机
         conn: socket.socket = self.request
+        if _SERVER_TLS is not None:
+            try:
+                conn = _SERVER_TLS.wrap_socket(conn, server_side=True)
+            except (ssl.SSLError, OSError):
+                _safe_close(self.request)
+                return
         src_ip, src_port = self.client_address[0], self.client_address[1]
         conn_id = STORE.next_conn_id()
         t0 = _now()
+
+        if TLS_RECORD:
+            self._handle_tls_record(conn, src_ip, src_port, conn_id, t0)
+            return
 
         try:
             head, leftover = _read_header(conn)
@@ -944,9 +1226,22 @@ class DataHandler(socketserver.BaseRequestHandler):
             return
 
         # ---- allow: 转发到上游 ----
-        upstream_req = _rewrite_connection(head) + body
+        is_upgrade = bool(headers.get("upgrade")) and "upgrade" in headers.get(
+            "connection", "").lower()
+        if is_upgrade:
+            # 升级握手必须原样送达上游，不能被改写成 Connection: close。
+            upstream_head = head
+        else:
+            upstream_head = _rewrite_connection(head)
+            if "chunked" in headers.get("transfer-encoding", "").lower():
+                upstream_head = _rewrite_framing(upstream_head, len(body))
+        if UPSTREAM_HOST_HEADER:
+            upstream_head = _rewrite_host(upstream_head, UPSTREAM_HOST_HEADER)
+        upstream_req = upstream_head + body
         try:
             up = socket.create_connection((UPSTREAM_HOST, UPSTREAM_PORT), timeout=CONNECT_TIMEOUT)
+            if _CLIENT_TLS is not None:
+                up = _CLIENT_TLS.wrap_socket(up, server_hostname=UPSTREAM_HOST)
         except OSError as exc:
             event["action"] = "upstream_error"
             event["note"] = f"connect upstream failed: {exc}"
@@ -960,7 +1255,10 @@ class DataHandler(socketserver.BaseRequestHandler):
             up.sendall(upstream_req)
             # 不对上游半关闭：Go 的 net/http 会把客户端 FIN 当成连接关闭，
             # 在渲染登录页这类需要上下文的请求上直接 cancel（实测 500）。
-            status, nbytes = _relay_response(up, conn)
+            if is_upgrade:
+                status, nbytes = _relay_upgrade(up, conn)
+            else:
+                status, nbytes = _relay_response(up, conn)
             event["upstream_status"] = status
             event["upstream_bytes"] = nbytes
         except OSError as exc:
