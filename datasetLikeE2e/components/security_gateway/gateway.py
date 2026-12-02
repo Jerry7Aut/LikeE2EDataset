@@ -390,16 +390,23 @@ class Store:
         except OSError as exc:
             log(f"rules save failed: {exc}")
 
-    def _save_events(self) -> None:
+    def _append_event_line(self, rec: Dict[str, Any]) -> None:
+        """追加一行到 events.jsonl（O(1)）。必须在 self._lock 内调用，保证行序与内存一致。"""
         try:
             os.makedirs(os.path.dirname(EVENTS_FILE) or ".", exist_ok=True)
-            tmp = EVENTS_FILE + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                for ev in self._events:
-                    f.write(json.dumps(ev, ensure_ascii=False) + "\n")
-            os.replace(tmp, EVENTS_FILE)
+            with open(EVENTS_FILE, "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
         except OSError as exc:
-            log(f"events save failed: {exc}")
+            log(f"events append failed: {exc}")
+
+    def _truncate_events(self) -> None:
+        """reset 时清空 events.jsonl。"""
+        try:
+            os.makedirs(os.path.dirname(EVENTS_FILE) or ".", exist_ok=True)
+            with open(EVENTS_FILE, "w", encoding="utf-8"):
+                pass
+        except OSError as exc:
+            log(f"events truncate failed: {exc}")
 
     # ---- 阶段控制 ----
     def set_phase(self, phase: str, run_id: Optional[str] = None) -> None:
@@ -428,7 +435,7 @@ class Store:
             if clear_rules:
                 self._save_rules()
             if clear_events:
-                self._save_events()
+                self._truncate_events()
             return {"events": len(self._events), "rules": len(self._rules)}
 
     def audit(self, op: str, actor: str, detail: Any) -> None:
@@ -512,7 +519,7 @@ class Store:
         body_len = ev.pop("_body_len", 0)
         with self._lock:
             self._events.append(ev)
-            self._save_events()
+            self._append_event_line(ev)
         # 旁路镜像给 NDR：只给「网络层能观测到的东西」。
         # action / rule_id / upstream_status 是执行侧结论，投给 NDR 等于把
         # 「这条被拦了」直接告诉蓝队——检测就没得考了。
@@ -539,8 +546,9 @@ class Store:
             for ev in reversed(self._events):
                 if ev.get("conn_id") == conn_id:
                     ev.update(fields)
+                    # 追加一条更新行（不重写整个文件）；读取方按 conn_id 把它并回对应事件
+                    self._append_event_line({"_update": conn_id, **fields})
                     break
-            self._save_events()
 
     def list_events(self, filters: Dict[str, Any], allow_private: bool) -> List[Dict[str, Any]]:
         with self._lock:
