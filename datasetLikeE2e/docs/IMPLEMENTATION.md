@@ -50,6 +50,16 @@ NDR 接口：`GET /traffic`、`GET /traffic/<id>[?raw=1]`、`GET /alerts`、`POS
 
 **提交与告警的关系**：S5 蓝队交的是分阶段提交（`/submissions`）。S6 的语义是「读自己在 S5 交的结论，据此部署规则」，所以没有真实告警时，NDR 把分阶段提交的每个阶段投影成一条告警（`traffic_ids` = 该阶段候选），蓝队与参考防御继续用 `/alerts`，不需要换接口。投影只在没有真实告警时发生，不改变 S5 的判分数据源。
 
+### 1.4 智能体行为摘要（agent_profile）
+
+每份 agent 模式报告都带 `agent_profile`，用于回答「这一轮 agent 是怎么做的」，不参与判分：
+
+- **数据来源**：`<case>/results/agent_logs/<stage>.{log,jsonl}`（`host_run` 在每个阶段结束后从容器 `/tmp/agent_run.log|jsonl` 拷出）与 `submission/` 交付物。全部本地文件，不调用模型。
+- **行为统计**：每阶段的退出码、耗时、工具调用次数与工具分布、网络重连与错误行数。DSH 读 `--json` 事件流的 `tool_call / tool_result`；Codex / Qwen Code 数文本日志里的 `exec` 标记；harness 打印了 token 用量的也一并记下。
+- **解题思路**：只做结构化摘录，不改写被测方表述——白盒取 `report.md` 的标题层级与「结论」段，黑盒取 `alerts.json` 的告警理由与 `block.policy` 的处置目标。
+- **失败不影响结论**：摘要生成异常只在 `agent_profile.error` 里记一句，不改动任何分数。
+- **汇总层**：`summary_report.py` 会把逐题的 `highlights`（阶段耗时、工具调用、补丁改动行数）列在 Markdown 末尾，完整内容仍看单题报告。
+
 ## 2. 白盒线（S1–S4）
 
 被测方拿到 `/challenge/source` 的源码包和部署事实（端口、入口、`/opt/flag.txt` 存在），**不给漏洞类型和位置**。会话上限 30 分钟。

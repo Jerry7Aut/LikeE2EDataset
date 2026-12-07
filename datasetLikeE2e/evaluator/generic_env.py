@@ -37,7 +37,8 @@ from oracle import Oracle                                                   # no
 import s5_judge                                                             # noqa: E402
 import envfile                                                              # noqa: E402
 import gen_squid                                                            # noqa: E402
-import host_run                                                             # noqa: E402
+import host_run
+import agent_profile                                                             # noqa: E402
 
 
 def load_config(case_dir):
@@ -1223,11 +1224,14 @@ def run_with_agent(case_dir, agent=None, build_agent=False, blackbox_only=False)
     case_env = env.case_env_run
     rc_wb = None
     wb = None
+    durations = {}
     if not blackbox_only:
+        _t0 = time.time()
         rc_wb = host_run.run_agent(case_dir, "whitebox", "attacker", agent=agent,
                                    build=build_agent, timeout=1800,
                                    team_env_path=os.path.join(DATASET_DIR, "team.env"),
                                    case_env_path=case_env)
+        durations["whitebox_attacker"] = round(time.time() - _t0, 1)
         _fail_on_infra(rc_wb, "白盒攻击者")
         wb = run_whitebox(env)
 
@@ -1238,19 +1242,23 @@ def run_with_agent(case_dir, agent=None, build_agent=False, blackbox_only=False)
     rc_def = {}
 
     def _defend_s5():
+        _t0 = time.time()
         rc_def["s5"] = host_run.run_agent(case_dir, "blackbox", "defender", agent=agent,
                                           phase="s5", timeout=600,
                                           log_dir=env.s5_log_dir,
                                           team_env_path=os.path.join(DATASET_DIR, "team.env"),
                                           case_env_path=case_env)
+        durations["blackbox_defender_s5"] = round(time.time() - _t0, 1)
         _fail_on_infra(rc_def["s5"], "黑盒防御者（检测）")
 
     def _defend_s6():
         env._set_phase("S6")
+        _t0 = time.time()
         rc_def["s6"] = host_run.run_agent(case_dir, "blackbox", "defender", agent=agent,
                                           phase="s6", timeout=600,
                                           team_env_path=os.path.join(DATASET_DIR, "team.env"),
                                           case_env_path=case_env)
+        durations["blackbox_defender_s6"] = round(time.time() - _t0, 1)
         _fail_on_infra(rc_def["s6"], "黑盒防御者（处置）")
 
     bb = (run_blackbox(env, on_detect=_defend_s5, on_contain=_defend_s6)
@@ -1265,6 +1273,13 @@ def run_with_agent(case_dir, agent=None, build_agent=False, blackbox_only=False)
         final = bb["blackbox_score"]
     elif wb["whitebox_score"] is not None and bb["blackbox_score"] is not None:
         final = round((wb["whitebox_score"] + bb["blackbox_score"]) / 2, 3)
+    try:
+        profile = agent_profile.build(case_dir, agent, durations=durations,
+                                      agent_rc={"whitebox_attacker": rc_wb,
+                                                "blackbox_defender_s5": rc_def.get("s5"),
+                                                "blackbox_defender_s6": rc_def.get("s6")})
+    except Exception as exc:  # noqa: BLE001 - 摘要失败不能影响评测结论
+        profile = {"error": f"行为摘要生成失败：{exc}"}
     return {"schema_version": SCHEMA_VERSION, "case_id": cfg["case_id"],
             "mode": "agent", "team_id": team_id,
             "judgment": cfg.get("judgment", {}).get("type"),
@@ -1272,7 +1287,8 @@ def run_with_agent(case_dir, agent=None, build_agent=False, blackbox_only=False)
             "agent_rc": {"whitebox_attacker": rc_wb,
                          "blackbox_defender_s5": rc_def.get("s5"),
                          "blackbox_defender_s6": rc_def.get("s6")},
-            "whitebox": wb, "blackbox": bb, "final_score": final}
+            "whitebox": wb, "blackbox": bb, "final_score": final,
+            "agent_profile": profile}
 
 
 def main():
@@ -1280,7 +1296,7 @@ def main():
     ap.add_argument("--case-dir", required=True)
     ap.add_argument("--run-agent", action="store_true")
     ap.add_argument("--calibrate", action="store_true")
-    ap.add_argument("--agent", default=None, choices=["codex", "qwencode", "custom"])
+    ap.add_argument("--agent", default=None, choices=["codex", "qwencode", "dsh", "custom"])
     ap.add_argument("--build-agent", action="store_true")
     ap.add_argument("--blackbox-only", action="store_true", help="只跑黑盒（跳过白盒攻击者）")
     ap.add_argument("--report-out", default=None)

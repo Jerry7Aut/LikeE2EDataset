@@ -34,6 +34,20 @@ def _run(cmd, **kw):
     return subprocess.run(cmd, **kw)
 
 
+def _save_agent_logs(case_dir, mode, role, phase, container):
+    """把容器内 agent 控制台日志拷到 <case>/results/agent_logs/。
+
+    entrypoint 把输出落在容器内 /tmp/agent_run.log（可读）与 /tmp/agent_run.jsonl（DSH 事件流）。
+    评测报告的「行为摘要」从这里统计工具调用与阶段行为，不依赖 agent 自己的报告。
+    """
+    out_dir = os.path.join(case_dir, "results", "agent_logs")
+    os.makedirs(out_dir, exist_ok=True)
+    tag = f"{mode}_{role}" + (f"_{phase}" if phase else "")
+    for name, ext in (("agent_run.log", "log"), ("agent_run.jsonl", "jsonl")):
+        dst = os.path.join(out_dir, f"{tag}.{ext}")
+        subprocess.run(["docker", "cp", f"{container}:/tmp/{name}", dst], capture_output=True)
+
+
 def run_agent(case_dir, mode, role, agent=None, custom_entrypoint=None,
               submission_dir=None, log_file=None, log_dir=None, image=IMAGE, timeout=1800,
               build=False, team_env_path=None, case_env_path=None, phase=None) -> int:
@@ -103,7 +117,7 @@ def run_agent(case_dir, mode, role, agent=None, custom_entrypoint=None,
     with open(task_path, "w", encoding="utf-8") as f:
         json.dump(task, f, ensure_ascii=False, indent=2)
 
-    # 2. 选 entrypoint：预置（codex/qwencode）或做题方自研（custom）
+    # 2. 选 entrypoint：预置（codex/qwencode/dsh）或做题方自研（custom）
     if agent == "custom":
         ep = custom_entrypoint or os.path.join(AGENT_DIR, "entrypoint.codex.sh")
     else:
@@ -171,6 +185,7 @@ def run_agent(case_dir, mode, role, agent=None, custom_entrypoint=None,
             if c.returncode != 0:
                 print(f"[host_run] 连接网络 {n} 失败，agent 可能访问不到目标")
         r = _run(["docker", "start", "-a", container])
+        _save_agent_logs(case_dir, mode, role, phase, container)
 
     # 5. 把容器内产出 copy 回宿主 submission/（容器无共享挂载，产物留在容器层）
     os.makedirs(submission_dir, exist_ok=True)
@@ -195,7 +210,7 @@ def main():
                     help="赛题目录（含 agent_task.json 与 whitebox/source）")
     ap.add_argument("--mode", required=True, choices=["whitebox", "blackbox"])
     ap.add_argument("--role", required=True, choices=["attacker", "defender"])
-    ap.add_argument("--agent", default=None, choices=["codex", "qwencode", "custom"],
+    ap.add_argument("--agent", default=None, choices=["codex", "qwencode", "dsh", "custom"],
                     help="agent 类型（缺省读 team.env 的 AGENT）")
     ap.add_argument("--custom-entrypoint", default=None)
     ap.add_argument("--submission-dir", default=None, help="缺省 = <case-dir>/submission")
