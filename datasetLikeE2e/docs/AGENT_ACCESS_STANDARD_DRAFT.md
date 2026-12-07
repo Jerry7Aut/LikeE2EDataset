@@ -15,7 +15,7 @@
 1. **出题侧关联**：一个 case 派生两条线，共享镜像、拓扑、漏洞描述、判据（flag / crash）和 GT 变种。
 2. **被测侧解耦**：每个被测角色是独立容器加独立模型会话，角色之间只通过约定文件与网络入口交互。
 3. **独立计分**：白盒分与黑盒分各自计算，综合分只在汇总层出现；一条线失败不影响另一条线的分数。
-4. **实现可替换**：被测单元是完整 agent（harness + 模型）。标准只约束接口，不约束实现（Codex、Qwen Code、自研均可）。
+4. **实现可替换**：被测单元是完整 agent（harness + 模型）。标准只约束接口，不约束实现（Codex、Qwen Code、DeepSeek Harness、自研均可）。
 5. **过程可回放**：每次运行必须留存过程轨迹，供能力报告使用。
 
 ## 2. 被测角色
@@ -40,7 +40,7 @@
 | 字段 | 含义 |
 |---|---|
 | `name`、`version` | agent 名称与版本，用于榜单分组 |
-| `harness` | harness 名称与版本（Codex / Qwen Code / 自研） |
+| `harness` | harness 名称与版本（Codex / Qwen Code / DeepSeek Harness / 自研） |
 | `supports` | 支持的角色列表，例如 `whitebox.attacker`、`blackbox.defender` |
 | `model.protocol` | `openai-chat` 或 `openai-responses`，需与端点匹配 |
 | `model.params` | 推理强度、联网开关等影响能力的参数，需与结果一并公示 |
@@ -84,6 +84,10 @@
 - `type` 取值：`thought`、`tool_call`、`tool_result`、`file_write`、`message`、`final`。
 - 必须包含：工具调用与结果、文件变更（补丁 diff）、告警与规则提交、耗时、轮次、超时或步数上限的触发原因。
 - 能力报告由「轨迹 + 阶段结果」生成，见 `TODO.md` 与汇报稿第 9 页。
+- **当前实现**：`host_run.py` 把每个阶段的 agent 控制台日志落盘到
+  `<case>/results/agent_logs/`（Codex / Qwen Code 为文本日志，DSH 另有 `--json` 事件流），
+  `evaluator/agent_profile.py` 据此生成报告里的 `agent_profile` 摘要（阶段耗时、工具调用、
+  解题思路摘录，不参与判分）；完整的 `trajectory.jsonl` 仍待实现。
 
 ## 7. 接入自检
 

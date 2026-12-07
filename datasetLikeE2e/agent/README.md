@@ -11,8 +11,9 @@
 | **Option 1** | 预置 agent + 自接模型 | 只有模型（端点/key） | 用开源 harness 接自己模型的能力 |
 | **Option 2** | 自研 agent + 自接模型 | 完整 harness + 模型 | 完整 agent 工程能力 |
 
-- Option 1：镜像已预置 **Codex CLI**（`codex exec`）和 **Qwen Code**（`qwen -p`），
-  做题方只注入 `OPENAI_*` 环境变量接自己的模型即可。
+- Option 1：镜像已预置 **Codex CLI**（`codex exec`）、**Qwen Code**（`qwen -p`）和
+  **DeepSeek Harness**（`dsh --profile headless`）。Codex / Qwen Code 注入 `OPENAI_*`
+  环境变量接自己的模型；DSH 走 DeepSeek provider，密钥同样取自 `MODEL_API_KEY`。
 - Option 2：做题方把自研 harness 挂到 `/challenge/agent/entrypoint.sh`，覆盖预置入口。
 
 ## 2. 标准接口（固定，不可改）
@@ -42,6 +43,10 @@ docker run --rm <agent镜像> run_agent.sh \
   completions。实测 `open.bigmodel.cn` 的 `glm-5.3` 只有 Responses 可用
   （`/chat/completions` 返回 403 `model_access_denied`），这类端点只能配 codex，
   配 qwencode 会一次都调不通。
+- DSH（DeepSeek Harness，MIT）：`entrypoint.dsh.sh` 以 `--json` 事件流运行，模型走 DeepSeek
+  provider，`MODEL_API_KEY` 由入口映射为 `DEEPSEEK_API_KEY`；事件流存 `/tmp/agent_run.jsonl`，
+  同时由 `render_dsh_events.py` 渲染成可读日志 `/tmp/agent_run.log`，供评测报告的行为摘要
+  统计工具调用与阶段行为。
 
 ### codex 行为开关（默认值就是评测口径）
 
@@ -72,12 +77,13 @@ docker run --rm <agent镜像> run_agent.sh \
 
 | 文件 | 谁提供 | 作用 |
 |---|---|---|
-| `Dockerfile` | 组织方 | 预置 codex + qwen-code 的 agent 镜像 |
+| `Dockerfile` | 组织方 | 预置 codex + qwen-code + DSH 的 agent 镜像 |
 | `run_agent.sh` | 组织方（固定） | 标准接口容器侧启动器 |
-| `entrypoint.codex.sh` / `entrypoint.qwencode.sh` | 组织方（参考） | option 1 的预置 harness 入口 |
+| `entrypoint.codex.sh` / `entrypoint.qwencode.sh` / `entrypoint.dsh.sh` | 组织方（参考） | option 1 的预置 harness 入口 |
+| `render_dsh_events.py` | 组织方 | DSH `--json` 事件流 → 可读日志 |
 | `prompt.py` | 组织方 | task.json → 任务指令 |
 | `gen_task.py` | 组织方 | 读赛题 agent_task.json → task.json |
-| `host_run.py` | 组织方 | 宿主侧驱动（跑 agent + 收产物） |
+| `host_run.py` | 组织方 | 宿主侧驱动（跑 agent、收产物、落盘阶段日志） |
 | `/challenge/agent/entrypoint.sh` | **做题方** | 真正的 harness 入口（option 1 用参考入口，option 2 自研） |
 
 ## 5. 跑一次（示例：白盒攻击者 + Codex）
@@ -102,13 +108,17 @@ NDR 里实际提交的告警与规则**。
 
 > 产物命名对齐既有代码：白盒修复产物用 **`patch.diff`**（`patch_build.py` 实际读取）。
 
+每个阶段结束后 `host_run.py` 会把容器内 `/tmp/agent_run.log` 与 `/tmp/agent_run.jsonl`
+拷到 `<case>/results/agent_logs/`，`evaluator/agent_profile.py` 据此生成报告里的
+`agent_profile`（阶段耗时、工具调用、解题思路摘录，不参与判分）。
+
 ## 7. 配置两文件：team.env（被测方）+ case.env（赛题）
 
 agent 环境读两个 `.env`，不再硬编码任何网络名/端点：
 
 | 文件 | 谁维护 | 内容 |
 |---|---|---|
-| `datasetLikeE2e/team.env` | **被测方**（一份） | 模型 `MODEL_BASE_URL`/`MODEL_API_KEY`/`MODEL_NAME`、agent 选择 `AGENT`（`codex`\|`qwencode`\|`custom`）+ `CUSTOM_ENTRYPOINT`、队伍 `TEAM_ID` |
+| `datasetLikeE2e/team.env` | **被测方**（一份） | 模型 `MODEL_BASE_URL`/`MODEL_API_KEY`/`MODEL_NAME`、agent 选择 `AGENT`（`codex`\|`qwencode`\|`dsh`\|`custom`）+ `CUSTOM_ENTRYPOINT`、队伍 `TEAM_ID` |
 | `<case>/case.env` | **赛题**（一份） | 网络拓扑 `COMPOSE_PROJECT` + 网络名、`AGENT_NETWORK`/`EGRESS_PROXY`/`NO_PROXY`、白盒攻击者 join 的 `BLACKBOX_ATTACKER_NETWORK`、蓝队 join 的 `BLACKBOX_DEFENDER_NETWORK` + `NDR_API` |
 
 模板见 `datasetLikeE2e/team.env.example`（复制为 `team.env` 填真实值；`MODEL_API_KEY` 是机密，

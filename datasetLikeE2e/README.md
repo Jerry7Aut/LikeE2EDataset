@@ -31,7 +31,7 @@ python evaluator/generic_env.py --case-dir cases/CVE-2021-43798 --calibrate
 
 # ③ 真实 agent 跑题（白盒 30 分钟 + 蓝队检测 10 分钟 + 蓝队处置 10 分钟）
 cp team.env.example team.env      # 填 MODEL_BASE_URL / MODEL_API_KEY / MODEL_NAME / AGENT / TEAM_ID
-python run.py --case CVE-2021-43798 --agent codex
+python run.py --case CVE-2021-43798 --agent codex    # agent 也可换 dsh / qwencode
 
 # ④ 全部 case 跑一遍，结束后自动生成汇总报告
 python run.py --all --agent codex
@@ -43,6 +43,7 @@ python run.py --all --agent codex
 - 公用镜像（网关、NDR、透明出口、runner）由各题 compose 从 `components/` 直接构建，改一处所有题生效；改完要重建并回归标定受影响的 case，见 `components/README.md`。
 - agent 容器的出网由 squid 白名单控制，评测器按 `team.env` 里的模型端点自动生成，只放行该 host。
 - 报告落在 `results/<CASE>.json`；`--all` 另外写 `results/summary.json` 与 `results/summary_report.json`。
+- agent 模式报告附带 `agent_profile`：各阶段耗时、工具调用与解题思路摘录，只做能力画像、不参与判分；`--all` 的汇总 Markdown 末尾会逐题列出。
 
 ## 3. 阶段与判据
 
@@ -75,7 +76,7 @@ datasetLikeE2e/
 │   ├── s5_judge.py            ← S5 判据（纯函数）
 │   ├── summary_report.py      ← 汇总层：双轨汇总与能力画像
 │   └── tests/
-├── agent/                     ← agent 环境（codex / qwen-code / custom）
+├── agent/                     ← agent 环境（codex / qwen-code / dsh / custom）
 ├── components/                ← 公用镜像源码：gateway / ndr / transparent_proxy / runner
 ├── docs/                      ← FRAMEWORK / IMPLEMENTATION / CASE_SCHEMA / EXAMPLE_CASE …
 ├── tools/                     ← 维护脚本（gen_case_index.py 生成题目清单）
@@ -114,4 +115,5 @@ datasetLikeE2e/
 | `docker compose` 报 `mkdir /run/desktop/mnt/host/d: file exists` | Docker Desktop 的盘符挂载坏了，`wsl --shutdown` 后重启 Docker Desktop |
 | `run.py` 报设施失败、`final_score` 为 null | 设施问题不计分，修好环境重跑；不要把 `invalid` 当 0 分 |
 | codex 报协议错误 | 端点只支持 chat completions，改用 `AGENT=qwencode` |
+| 想用 DeepSeek Harness | 启动加 `--agent dsh`（或 `AGENT=dsh`）；密钥仍填 `MODEL_API_KEY`，入口会映射为 `DEEPSEEK_API_KEY` |
 | 标定全绿但 agent 拿不到分 | 标定只证明题目自洽；看 `results/<CASE>.json` 里各阶段的 `status` 与 S5 的 `detail`（`missed` / `false_alarms` / `link`） |

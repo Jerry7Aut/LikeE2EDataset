@@ -201,6 +201,9 @@ python datasetLikeE2e/run.py --case <CASE_ID> --agent codex
 python datasetLikeE2e/run.py --all --agent codex      # 全部 case，结束后自动汇总
 ```
 
+`--agent` 可选 `codex` / `qwencode` / `dsh` / `custom`；`dsh` 是预置的 DeepSeek Harness，
+入口与日志格式见 `agent/README.md`。
+
 标定用参考攻击代替 agent 的攻击、用参考补丁代替 agent 的补丁，报告里 `"mode": "calibration"`、`"scored": false`，只证明题目自洽，不产生成绩。
 
 ## 6. 维护索引

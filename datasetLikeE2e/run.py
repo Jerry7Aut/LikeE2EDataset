@@ -68,7 +68,7 @@ def main():
     ap = argparse.ArgumentParser(description="datasetLikeE2e 顶层 runner")
     ap.add_argument("--case", default=None, help="只跑指定样例（缺省跑全部）")
     ap.add_argument("--all", action="store_true", help="跑 cases/ 下所有样例")
-    ap.add_argument("--agent", default=None, choices=["codex", "qwencode", "custom"])
+    ap.add_argument("--agent", default=None, choices=["codex", "qwencode", "dsh", "custom"])
     ap.add_argument("--build-agent", action="store_true")
     a = ap.parse_args()
 

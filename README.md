@@ -53,7 +53,7 @@ LikeE2EDataset/
 │   │   ├── CVE-2024-53677/   Struts2 上传路径穿越，flag 型
 │   │   └── CVE-2025-24928/   libxml2 栈溢出，crash 型
 │   ├── components/           公用镜像源码：gateway / ndr / transparent_proxy / runner
-│   ├── evaluator/            通用评测引擎（配置驱动，含 S5 判据与 S8 汇总）
+│   ├── evaluator/            通用评测引擎（配置驱动，含 S5 判据与汇总层）
 │   ├── agent/                agent 运行与题面渲染
 │   ├── validate_case.py      静态校验
 │   └── run.py                批量评测入口
@@ -94,7 +94,7 @@ LikeE2EDataset/
 
 ```bash
 python datasetLikeE2e/run.py --case CVE-2021-43798 --agent codex
-python datasetLikeE2e/run.py --all --agent codex      # 跑完自动生成 S8 汇总
+python datasetLikeE2e/run.py --all --agent codex      # 跑完自动生成汇总报告
 ```
 
 需要 Docker Desktop，模型端点与出网配置见 [`datasetLikeE2e/README.md`](datasetLikeE2e/README.md)。
