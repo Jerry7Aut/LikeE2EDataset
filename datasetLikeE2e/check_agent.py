@@ -3,7 +3,7 @@
 """check_agent.py — 被测方 agent+model 连通性自检。
 
 给 agent 一个最小任务（输入 "hi"），验证三件事：
-  1. agent 镜像 + harness（codex/qwencode）能起；
+  1. agent 镜像 + harness（codex/qwencode/dsh）能起；
   2. 模型端点能通、API key 有效；
   3. 模型能响应、agent 能按指令产出。
 
@@ -68,7 +68,7 @@ def main():
     ap = argparse.ArgumentParser(description="agent+model 连通性自检")
     ap.add_argument("--timeout", type=int, default=120, help="等模型响应的超时秒数")
     ap.add_argument("--team-env", default=DEFAULT_TEAM_ENV)
-    ap.add_argument("--agent", default=None, choices=["codex", "qwencode", "custom"],
+    ap.add_argument("--agent", default=None, choices=["codex", "qwencode", "dsh", "custom"],
                     help="强制指定 agent（缺省读 team.env 的 AGENT）")
     a = ap.parse_args()
 
