@@ -11,6 +11,7 @@
 """
 import argparse
 import json
+from case_identity import anonymous_case_id, anonymize_task
 
 
 def load_spec(path: str) -> dict:
@@ -30,8 +31,10 @@ def build(spec: dict, mode: str, role: str, timeout: int = 1800,
     if key not in roles:
         raise SystemExit(f"该赛题未定义 role 组合: {key}")
     s = roles[key]
-    return {
-        "case_id": spec.get("case_id"),
+    real_id = spec.get("case_id")
+    alias = anonymous_case_id(real_id)
+    task = {
+        "case_id": alias,
         "mode": mode,
         "role": role,
         "phase": phase,
@@ -39,6 +42,11 @@ def build(spec: dict, mode: str, role: str, timeout: int = 1800,
         "task": {k: v for k, v in s.items() if k != "output"},
         "output": s["output"],
     }
+
+    if mode == "blackbox" and role == "defender" and phase == "s6":
+        from prompt import DEFAULT_S6_INSTRUCTIONS
+        task["task"]["deploy_instructions"] = DEFAULT_S6_INSTRUCTIONS
+    return anonymize_task(task, real_id, alias)
 
 
 def main():

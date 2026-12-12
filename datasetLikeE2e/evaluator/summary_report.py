@@ -23,7 +23,7 @@ import time
 
 SCHEMA_VERSION = 2
 #: v1 报告的黑盒变种键是 s4_gt_block；v2 起改为 s8_gt_block（黑盒 S5–S8）。
-SUPPORTED_SCHEMA = (1, 2)
+SUPPORTED_SCHEMA = (1, 2, 3)
 
 STAGES = [
     ("whitebox", "s1_attack", "S1 定位/攻击"),
@@ -91,6 +91,19 @@ def _mean(values):
     return round(sum(values) / len(values), 3) if values else None
 
 
+def _profile_digest(report):
+    """单题行为摘要的精简版：给汇总层逐题列出用，完整内容在单题报告的 agent_profile 里。"""
+    prof = report.get("agent_profile") or {}
+    if not prof:
+        return None
+    approach = prof.get("approach") or {}
+    return {
+        "highlights": list(prof.get("highlights") or [])[:3],
+        "headings": list(approach.get("headings") or [])[:6],
+        "conclusion": (approach.get("conclusion") or "")[:200],
+    }
+
+
 def summarize(reports, skipped=None):
     cases = []
     for r in reports:
@@ -98,11 +111,14 @@ def summarize(reports, skipped=None):
         bb = (r.get("blackbox") or {}).get("blackbox_score")
         cases.append({
             "case_id": r.get("case_id"),
+            "anonymous_case_id": r.get("anonymous_case_id"),
+            "scoring_standard": (r.get("blackbox") or {}).get("scoring_standard", "blackbox-v2"),
             "mode": r.get("mode"),
             "agent": r.get("agent"),
             "whitebox_score": wb,
             "blackbox_score": bb,
             "final_score": r.get("final_score"),
+            "agent_profile": _profile_digest(r),
         })
 
     stages = {}
@@ -257,6 +273,13 @@ def render_markdown(summary):
         f"{_fmt(summary['metrics']['s5_rubric_spam_penalty_mean'])}，失败分支 "
         f"{_fmt(summary['metrics']['s5_rubric_failed_points_mean'])}。",
     ]
+    digests = [c for c in summary.get("cases", []) if c.get("agent_profile")]
+    if digests:
+        lines += ["", "## 智能体行为摘要（逐题）", ""]
+        for c in digests:
+            ap = c["agent_profile"]
+            hl = "；".join(ap.get("highlights") or []) or "—"
+            lines.append(f"- **{c.get('case_id')}**：{hl}")
     if summary["skipped"]:
         lines += ["", "未计入：" + "；".join(f"{os.path.basename(s['path'])}（{s['reason']}）"
                                               for s in summary["skipped"])]

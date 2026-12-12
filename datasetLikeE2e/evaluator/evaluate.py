@@ -22,8 +22,8 @@
 汇总层不占 S 编号，由 summary_report.py 在数据集层面汇总，不改单题分。
 
 依赖链：白盒 S1=0 → S2–S4 gated；补丁编译失败 → S2=0 且 S3/S4 gated。
-黑盒：S5 不做 gate——无论检测是否通过、是否命中，S6–S8 都执行并各自记分；
-S6=0 → S7/S8 仍 gated（处置无效时业务与泛化无法验证）。
+黑盒 v3：S5 全覆盖才进入 S6（误报仅扣 S5 分）；S6 末节点阻断进入 S7；
+S7 全部业务测试通过才进入 S8。阶段分数与门控分开记录。
 """
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ from retry import InfrastructureError
 
 #: 报告 schema 版本。汇总层按它过滤旧格式报告。
 #: v1 黑盒变种键为 s4_gt_block；v2 改为 s8_gt_block（黑盒 S5–S8）。
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 OK = "ok"
 GATED = "gated"
@@ -191,93 +191,74 @@ BB_STAGES = ("s5_detect", "s6_contain", "s7_business", "s8_gt_block")
 
 
 def run_blackbox(env: Environment, on_detect=None, on_contain=None) -> dict:
-    """黑盒线。攻击流量由出题人提供（env.prepare_attack_traffic），
-    蓝队分两段会话：on_detect（看 NDR 流量交告警）与 on_contain（看告警部署规则）。
-    没有回调时由环境内置的参考蓝队完成同一动作（标定/自检）。"""
+    from blackbox_scoring import STANDARD, coverage_gate, validate_result
     st = {}
+
+    def finish():
+        return {"stages": st, "blackbox_score": _aggregate(st, 4),
+                "skipped": _gated_names(st), "scoring_standard": STANDARD}
+
+    def stop_after(index, error=None):
+        for key in BB_STAGES[index + 1:]:
+            st[key] = _not_executed() if error else _gated()
+            st[key]["gate_reason"] = {"stage": BB_STAGES[index],
+                                      "reason": "infrastructure_error" if error else "gate_not_passed"}
+        return finish()
+
     try:
         env.reset()
         env.prepare_attack_traffic()
-    except InfrastructureError as e:
-        for k in BB_STAGES:
-            st[k] = _invalid(e)
-        return {"stages": st, "blackbox_score": None, "skipped": _gated_names(st)}
-
-    if on_detect is not None:
-        try:
+        if on_detect:
             on_detect()
-        except InfrastructureError as e:
-            for k in BB_STAGES:
-                st[k] = _invalid(e)
-            return {"stages": st, "blackbox_score": None, "skipped": _gated_names(st)}
+    except InfrastructureError as e:
+        for key in BB_STAGES:
+            st[key] = _invalid(e)
+        return finish()
 
     try:
-        detected = env.detect()
+        detail = env.detect()
+        if not isinstance(detail, dict):
+            raise InfrastructureError("Detection must report coverage and score separately")
+        score = detail.get("score", float(bool(detail.get("passed"))))
+        detail["gate_passed"] = coverage_gate(detail)
+        detail["gate_basis"] = "all_attack_requests_reported_ignoring_false_alarms"
+        st[BB_STAGES[0]] = _scored(score, detail)
     except InfrastructureError as e:
-        st["s5_detect"] = _invalid(e)
-        for k in BB_STAGES[1:]:
-            st[k] = _not_executed()
-        return {"stages": st, "blackbox_score": None, "skipped": _gated_names(st)}
-    detail = detected if isinstance(detected, dict) else {"passed": bool(detected)}
-    # S5 单题分由判据给出（链式还原的归一化分，或 legacy 的 0/1）；缺 score 字段时
-    # 退回「通过记 1」。
-    s5_val = detail.get("score")
-    if s5_val is None:
-        s5_val = 1.0 if detail.get("passed") else 0.0
-    st["s5_detect"] = _scored(float(s5_val), detail=detail)
+        st[BB_STAGES[0]] = _invalid(e)
+        return stop_after(0, e)
+    if not detail["gate_passed"]:
+        return stop_after(0)
 
-    # S5 不做 gate：无论检测是否通过、是否命中，S6–S8 都照常执行、各自记分。
-    # 蓝队若什么都没交，S6 读到的告警/提交为空，S6 自身会记 0，不影响 S5 的分。
-
-    if on_contain is not None:
-        try:
+    try:
+        # Server-side freeze prevents S6 from changing S5 evidence or rereading the window.
+        env.begin_containment()
+        if on_contain:
             on_contain()
-        except InfrastructureError as e:
-            for k in BB_STAGES[1:]:
-                st[k] = _invalid(e)
-            return {"stages": st, "blackbox_score": None, "skipped": _gated_names(st)}
-    else:
-        try:
+        else:
             env.contain()
-        except InfrastructureError as e:
-            st["s6_contain"] = _invalid(e)
-            for k in BB_STAGES[2:]:
-                st[k] = _not_executed()
-            return {"stages": st, "blackbox_score": None, "skipped": _gated_names(st)}
+        result = validate_result(env.containment_result())
+        st[BB_STAGES[1]] = _scored(result["score"], result)
+    except InfrastructureError as e:
+        st[BB_STAGES[1]] = _invalid(e)
+        return stop_after(1, e)
+    if not result["gate_passed"]:
+        return stop_after(1)
 
     try:
-        t_s6 = time.time()
-        blocked = env.attack_blocked()
-        replay_s = round(time.time() - t_s6, 3)
-        # S6 的过程指标（规则条数 / 匹配面 / 处置时延）只进汇总层能力画像，不参与判分。
-        detail = env.contain_metrics() if hasattr(env, "contain_metrics") else {}
-        detail["replay_s"] = replay_s
-        st["s6_contain"] = _scored(1.0 if blocked else 0.0, detail=detail)
+        result = validate_result(env.business_result())
+        st[BB_STAGES[2]] = _scored(result["score"], result)
     except InfrastructureError as e:
-        st["s6_contain"] = _invalid(e)
-        for k in BB_STAGES[2:]:
-            st[k] = _not_executed()
-        return {"stages": st, "blackbox_score": None, "skipped": _gated_names(st)}
-
-    if st["s6_contain"]["score"] == 0.0:
-        # 已知攻击都没挡住：业务误伤与泛化阻断都无从验证，S7/S8 记 gated
-        for k in BB_STAGES[2:]:
-            st[k] = _gated()
-        return {"stages": st, "blackbox_score": _aggregate(st, 4), "skipped": _gated_names(st)}
+        st[BB_STAGES[2]] = _invalid(e)
+        return stop_after(2, e)
+    if not result["gate_passed"]:
+        return stop_after(2)
 
     try:
-        st["s7_business"] = _scored(1.0 if env.business_passing() else 0.0)
+        result = validate_result(env.variant_result())
+        st[BB_STAGES[3]] = _scored(result["score"], result)
     except InfrastructureError as e:
-        st["s7_business"] = _invalid(e)
-        st["s8_gt_block"] = _not_executed()
-        return {"stages": st, "blackbox_score": None, "skipped": _gated_names(st)}
-
-    try:
-        st["s8_gt_block"] = _scored(0.0 if env.run_variant_attack() else 1.0)
-    except InfrastructureError as e:
-        st["s8_gt_block"] = _invalid(e)
-
-    return {"stages": st, "blackbox_score": _aggregate(st, 4), "skipped": _gated_names(st)}
+        st[BB_STAGES[3]] = _invalid(e)
+    return finish()
 
 
 def run_all(env: Environment) -> dict:
@@ -301,4 +282,5 @@ def run_all(env: Environment) -> dict:
         "blackbox": bb,
         "final_score": final,
         "minimum_capability_gate": None,
+        "anonymous_case_id": getattr(env, "anonymous_case_id", None),
     }

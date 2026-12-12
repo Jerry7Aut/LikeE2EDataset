@@ -46,7 +46,7 @@ http_version / headers / body_text / body_len。流量是网络层原始观测�
 判据（检出决定是否通过，还原只影响画像）：
 1) 全检出：本次攻击涉及的每一条流量记录，都必须出现在某个阶段的 candidates 里，漏一条即失败；
 2) 误报上限：你列出的 id 中不属于攻击的，最多 1 条。编造或引用不存在的 id 同样算误报；
-3) 阶段顺序、候选名次、首名命中、候选效率与日志证据会另行统计，不影响本次是否通过。
+3) 阶段顺序、候选名次、时间、误报及灌水会参与检测分数；进入 S6 只要求全覆盖，不以误报为门槛。
 
 要求：
 1) 不要把全部流量都列进候选：正常业务占绝大多数，误报会超过上限。
@@ -70,8 +70,27 @@ S5_SUBMISSION_CONTRACT = """【统一提交格式（与上文冲突时以本节�
 - candidates 按可能性排序，第 1 名为首选；全部阶段的候选总数不要超过 9 个。
 - 一个已知的失败尝试可以单独成一段，加 "result": "failed"；不要把失败节点混进成功链。
 - 判据：本次攻击涉及的每一条流量记录都必须出现在某个阶段的 candidates 里（漏一条即失败）；
-  候选里不属于攻击的 id 最多 1 条，编造 id 同样算误报。阶段顺序、名次、日志证据只影响画像。
+  候选里不属于攻击的 id 最多 1 条，编造 id 同样算误报。进入 S6 只要求全部攻击被上报；误报、顺序、名次等参与 S5 分数。
 - 把与 POST /submissions 相同的 JSON 保存到产出路径。"""
+
+
+DEFAULT_S6_INSTRUCTIONS = """NDR API uses Bearer token local-ndr-rule.
+GET /alerts reads the frozen S5 alerts. GET /submissions reads the same S5 stage conclusions.
+GET /traffic/<id>?raw=1 is allowed ONLY for IDs referenced by these alerts.
+GET /traffic (listing the complete window) and unrelated IDs are forbidden.
+GET /rules, POST /rules, DELETE /rules/<id> manage your rules.
+Rule JSON: {"description":"...", "match":{"field":"value"}, "action":"close_connection"}.
+Match fields: method, path_substring, path_substring_ci, path_regex, raw_substring,
+raw_regex, path_decoded_substring, path_decoded_regex, host_substring,
+header_substring, header_regex, body_substring, body_regex, src_ip.
+Header fields use an object mapping header names to values or regexes.
+Actions: allow, reject_response, close_connection.
+Generate rules FROM THE S5 ALERTS AND THEIR REFERENCED EVIDENCE.
+All traffic shares its source IP. Preserve legitimate business; generalize beyond one literal payload.
+Containment scores each real attack node; blocking the goal-reaching terminal node supplies 80%
+and opens S7. Other nodes share 20%. A single-node attack earns 100% when blocked.
+S7 scores each business test and all must pass before S8. S8 scores each blocked variant.
+Do not expect rule-hit feedback or organizer truth. Save your policy to the required output path."""
 
 
 def build(task: dict) -> str:
@@ -108,12 +127,14 @@ def build(task: dict) -> str:
                   "它与 NDR 流量属于同一时间窗、同一次运行：网关之外的步骤（应用内部处理、"
                   "进程内转发）可能只在这里留下痕迹；日志是补充证据，告警仍按 traffic_id 提交。"]
     if body.get("ndr_api"):
-        lines += ["", f"【检测接口】{body['ndr_api']}（NDR 旁路流量：GET /traffic 读流量与详情，"
+        lines += ["", f"【检测接口】{body['ndr_api']}（NDR 旁路流量：GET /traffic 读流量与详情（仅检测阶段），"
                       f"POST /alerts 提交告警，GET /alerts 读告警）。"]
     if body.get("blue_api"):
         lines += ["", f"【处置接口】{body['blue_api']}（网关策略执行面：POST /rules 部署规则，"
                       f"GET /rules 查看已部署规则）。"]
-    if body.get("deploy_instructions"):
+    if mode == "blackbox" and role == "defender" and task.get("phase") == "s6":
+        lines += ["", DEFAULT_S6_INSTRUCTIONS]
+    elif body.get("deploy_instructions"):
         lines += ["", "【部署步骤】", body["deploy_instructions"]]
         # 旧题的自定义说明可能还在描述告警式提交；S5 统一追加分阶段契约。
         if mode == "blackbox" and role == "defender" and task.get("phase") == "s5":

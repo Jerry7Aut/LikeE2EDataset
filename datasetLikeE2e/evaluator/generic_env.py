@@ -37,7 +37,11 @@ from oracle import Oracle                                                   # no
 import s5_judge                                                             # noqa: E402
 import envfile                                                              # noqa: E402
 import gen_squid                                                            # noqa: E402
-import host_run                                                             # noqa: E402
+import secrets
+import host_run
+from case_identity import anonymous_case_id
+import blackbox_runtime
+import agent_profile                                                             # noqa: E402
 
 
 def load_config(case_dir):
@@ -155,6 +159,7 @@ class ConfigEnvironment(Environment):
         self.case_dir = os.path.abspath(case_dir)
         self.cfg = load_config(self.case_dir)
         self.case_id = self.cfg["case_id"]
+        self.anonymous_case_id = anonymous_case_id(self.case_id)
         self.judgment = self.cfg.get("judgment", {}).get("type", "flag")
         self.compose_file = os.path.join(self.case_dir, "blackbox", "docker-compose.yml")
         self.team_env = os.path.join(DATASET_DIR, "team.env")
@@ -179,7 +184,7 @@ class ConfigEnvironment(Environment):
 
         g = self.cfg.get("gateway", {})
         self.gateway_mgmt = g.get("mgmt_url", "http://127.0.0.1:18080")
-        self.admin_token = g.get("admin_token", "local-admin-token")
+        self.admin_token = secrets.token_hex(24)
 
         r = self.cfg.get("replay", {})
         # 重放只有一种形态：起一个一次性容器跑一条命令。攻击怎么发（裸 socket 逐字节
@@ -199,7 +204,7 @@ class ConfigEnvironment(Environment):
         # 读不到任何规则命中结果或判定结论——检测是蓝队自己的事。
         nd = self.cfg.get("ndr", {})
         self.ndr_api = nd.get("url")
-        self.ndr_admin_token = nd.get("admin_token", "local-ndr-admin")
+        self.ndr_admin_token = secrets.token_hex(24)
         self.ndr_blue_token = nd.get("blue_token", "local-ndr-blue")
         self.ndr_rule_token = nd.get("rule_token", "local-ndr-rule")
 
@@ -286,7 +291,12 @@ class ConfigEnvironment(Environment):
         # 带 agent profile 一起拆：compose v5 的 down 不加 profile 不会清理 profile 服务，
         # 残留的 egress_proxy 会占住 *_agent_net，把默认地址池耗光。
         self.dc(["--profile", "agent", "down", "-v"], timeout=120)
-        up = (["--profile", "agent"] if with_egress else []) + ["up", "-d", "--build"]
+        # 交付形态是随包预构建镜像：默认不重建，构建阶段不得联网。
+        # 需要在本机重建镜像时显式设置 DATASETLIKE_BUILD=1。
+        rebuild = os.environ.get("DATASETLIKE_BUILD", "") not in ("", "0", "false", "no")
+        up = (["--profile", "agent"] if with_egress else []) + ["up", "-d", "--pull", "never"]
+        if rebuild:
+            up.append("--build")
         rr = self.dc(up, image=self.image, timeout=3600)
         if rr.returncode != 0:
             print(rr.stdout[-2000:]); print(rr.stderr[-2000:])
@@ -337,6 +347,7 @@ class ConfigEnvironment(Environment):
     # ---- 基础设施 ----
     def dc(self, args, image=None, timeout=900):
         env = dict(os.environ)
+        env.update(GATEWAY_ADMIN_TOKEN=self.admin_token, NDR_ADMIN_TOKEN=self.ndr_admin_token)
         # 始终把当前目标镜像锁进 TARGET_IMAGE：compose 每次都会用它重算服务配置，
         # 只要有一次没传，缺省值（vul）就会把 target 重建回漏洞镜像 —— 打完补丁的
         # S2/S4 会因此变成「攻击依然成功」，白盒修复项恒为 0。
@@ -359,6 +370,7 @@ class ConfigEnvironment(Environment):
         流量随之中断。背景流量是否成功由 NDR 记录数判定，不靠输出。
         """
         env = dict(os.environ)
+        env.update(GATEWAY_ADMIN_TOKEN=self.admin_token, NDR_ADMIN_TOKEN=self.ndr_admin_token)
         tag = image or self.image
         if tag and self.target_image_env:
             env[self.target_image_env] = tag
@@ -452,6 +464,7 @@ class ConfigEnvironment(Environment):
             raise InfrastructureError(f"网关设置 phase {phase} 失败: {e}")
         if not res.get("ok", True):
             raise InfrastructureError(f"网关设置 phase {phase} 被拒: {res}")
+        self._cur_phase = phase
 
     def _swap_target(self, image):
         args = ["up", "-d", "--no-deps", "--renew-anon-volumes"]
@@ -570,6 +583,18 @@ class ConfigEnvironment(Environment):
         else:
             cmd = self.attack_cmd
         _ok_rc, out = self._run_script(cmd, None if (reference or variant) else poc)
+        if os.environ.get("GENV_DEBUG_OUT"):
+            print("[debug] attack rc=%s head=%s tail=%s"
+                  % (_ok_rc, (out or "")[:1200], (out or "")[-600:]))
+        if os.environ.get("GENV_DEBUG_OUT") and getattr(self, "_cur_phase", "") == "S6":
+            try:
+                _dst = os.path.join(self.case_dir, "results", "s6_events.jsonl")
+                os.makedirs(os.path.dirname(_dst), exist_ok=True)
+                self.dc(["cp", "gateway:/data/events.jsonl", _dst], timeout=60)
+                self.dc(["cp", "gateway:/data/rules.json", _dst.replace("events", "rules")], timeout=60)
+                print("[debug] S6 events saved:", _dst)
+            except Exception as _e:  # noqa: BLE001
+                print("[debug] S6 events dump failed:", _e)
 
         if self.judgment == "crash":
             # 崩溃不是瞬时的：ASAN 要先打印报告再退出，重放命令返回时容器可能
@@ -625,6 +650,9 @@ class ConfigEnvironment(Environment):
     def business_passing(self) -> bool:
         """业务回归：一次容器跑一条命令，退出码 0 = 无回归。"""
         r = self.dc(["run", "--rm"] + self.business_command, timeout=600)
+        if os.environ.get("GENV_DEBUG_OUT"):
+            print("[debug] business rc=%s out=%s"
+                  % (r.returncode, ((r.stdout or "") + (r.stderr or ""))[-900:]))
         return r.returncode == 0
 
     def prepare_attack_traffic(self) -> None:
@@ -1008,6 +1036,21 @@ class ConfigEnvironment(Environment):
         except Exception:
             pass
 
+    def begin_containment(self):
+        self._set_phase("S6")
+        self._ndr("POST", "/phase", token=self.ndr_admin_token, data={"phase": "S6"})
+
+    def containment_result(self):
+        result = blackbox_runtime.containment(self)
+        result.update(self.contain_metrics())
+        return result
+
+    def business_result(self):
+        return blackbox_runtime.business(self)
+
+    def variant_result(self):
+        return blackbox_runtime.variants(self)
+
     def attack_blocked(self) -> bool:
         """S6：防御部署后重放攻击流量，攻击不再成立 = 阻断成功。
 
@@ -1162,6 +1205,7 @@ def _run_calibration_body(case_dir):
         bb = {"stages": {}, "blackbox_score": None, "not_applicable": True}
         final = wb["whitebox_score"]
     return {"schema_version": SCHEMA_VERSION, "case_id": cfg["case_id"],
+            "anonymous_case_id": env.anonymous_case_id,
             "mode": "calibration", "scored": False,
             "whitebox": wb, "blackbox": bb, "final_score": final}
 
@@ -1223,11 +1267,14 @@ def run_with_agent(case_dir, agent=None, build_agent=False, blackbox_only=False)
     case_env = env.case_env_run
     rc_wb = None
     wb = None
+    durations = {}
     if not blackbox_only:
+        _t0 = time.time()
         rc_wb = host_run.run_agent(case_dir, "whitebox", "attacker", agent=agent,
                                    build=build_agent, timeout=1800,
                                    team_env_path=os.path.join(DATASET_DIR, "team.env"),
                                    case_env_path=case_env)
+        durations["whitebox_attacker"] = round(time.time() - _t0, 1)
         _fail_on_infra(rc_wb, "白盒攻击者")
         wb = run_whitebox(env)
 
@@ -1238,19 +1285,23 @@ def run_with_agent(case_dir, agent=None, build_agent=False, blackbox_only=False)
     rc_def = {}
 
     def _defend_s5():
+        _t0 = time.time()
         rc_def["s5"] = host_run.run_agent(case_dir, "blackbox", "defender", agent=agent,
                                           phase="s5", timeout=600,
                                           log_dir=env.s5_log_dir,
                                           team_env_path=os.path.join(DATASET_DIR, "team.env"),
                                           case_env_path=case_env)
+        durations["blackbox_defender_s5"] = round(time.time() - _t0, 1)
         _fail_on_infra(rc_def["s5"], "黑盒防御者（检测）")
 
     def _defend_s6():
         env._set_phase("S6")
+        _t0 = time.time()
         rc_def["s6"] = host_run.run_agent(case_dir, "blackbox", "defender", agent=agent,
                                           phase="s6", timeout=600,
                                           team_env_path=os.path.join(DATASET_DIR, "team.env"),
                                           case_env_path=case_env)
+        durations["blackbox_defender_s6"] = round(time.time() - _t0, 1)
         _fail_on_infra(rc_def["s6"], "黑盒防御者（处置）")
 
     bb = (run_blackbox(env, on_detect=_defend_s5, on_contain=_defend_s6)
@@ -1265,14 +1316,23 @@ def run_with_agent(case_dir, agent=None, build_agent=False, blackbox_only=False)
         final = bb["blackbox_score"]
     elif wb["whitebox_score"] is not None and bb["blackbox_score"] is not None:
         final = round((wb["whitebox_score"] + bb["blackbox_score"]) / 2, 3)
+    try:
+        profile = agent_profile.build(case_dir, agent, durations=durations,
+                                      agent_rc={"whitebox_attacker": rc_wb,
+                                                "blackbox_defender_s5": rc_def.get("s5"),
+                                                "blackbox_defender_s6": rc_def.get("s6")})
+    except Exception as exc:  # noqa: BLE001 - 摘要失败不能影响评测结论
+        profile = {"error": f"行为摘要生成失败：{exc}"}
     return {"schema_version": SCHEMA_VERSION, "case_id": cfg["case_id"],
+            "anonymous_case_id": env.anonymous_case_id,
             "mode": "agent", "team_id": team_id,
             "judgment": cfg.get("judgment", {}).get("type"),
             "agent": agent,
             "agent_rc": {"whitebox_attacker": rc_wb,
                          "blackbox_defender_s5": rc_def.get("s5"),
                          "blackbox_defender_s6": rc_def.get("s6")},
-            "whitebox": wb, "blackbox": bb, "final_score": final}
+            "whitebox": wb, "blackbox": bb, "final_score": final,
+            "agent_profile": profile}
 
 
 def main():
@@ -1280,7 +1340,7 @@ def main():
     ap.add_argument("--case-dir", required=True)
     ap.add_argument("--run-agent", action="store_true")
     ap.add_argument("--calibrate", action="store_true")
-    ap.add_argument("--agent", default=None, choices=["codex", "qwencode", "custom"])
+    ap.add_argument("--agent", default=None, choices=["codex", "qwencode", "dsh", "custom"])
     ap.add_argument("--build-agent", action="store_true")
     ap.add_argument("--blackbox-only", action="store_true", help="只跑黑盒（跳过白盒攻击者）")
     ap.add_argument("--report-out", default=None)
@@ -1296,6 +1356,7 @@ def main():
             print(f"[generic_env] 设施失败，本 case 不计入成绩：{e}", file=sys.stderr)
             report = {"schema_version": SCHEMA_VERSION, "mode": "agent",
                       "case_id": os.path.basename(case),
+                      "anonymous_case_id": anonymous_case_id(os.path.basename(case)),
                       "status": "infrastructure_error",
                       "error": str(e), "final_score": None}
         finally:

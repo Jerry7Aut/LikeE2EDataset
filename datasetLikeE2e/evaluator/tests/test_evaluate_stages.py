@@ -7,7 +7,7 @@
 覆盖：
   * 白盒键位 S1–S4、黑盒键位 S5–S8（黑盒变种是 s8_gt_block，不再复用 s4）；
   * 变种击中时，白盒 S4 与黑盒 S8 分别归零；
-  * 一条攻击都没检出时，S5 记 0，但 S5 不做 gate：S6–S8 照常执行并各自记分。
+  * 攻击未全覆盖时，S6–S8 gated；门槛不考虑误报。
 """
 import os
 import sys
@@ -51,7 +51,8 @@ class StubEnv(evaluate.Environment):
         return None
 
     def detect(self):
-        return {"passed": self.detect_passed, "hits": self.detect_hits}
+        return {"passed": self.detect_passed, "score": float(self.detect_passed),
+                "hits": self.detect_hits, "attack_size": 1}
 
     def contain(self):
         return None
@@ -62,6 +63,18 @@ class StubEnv(evaluate.Environment):
     def contain_metrics(self):
         return {"rules_total": 1, "broad_rules": 0}
 
+    def begin_containment(self):
+        pass
+
+    def containment_result(self):
+        return {"score": 1.0, "gate_passed": True}
+
+    def business_result(self):
+        return {"score": 1.0, "gate_passed": True}
+
+    def variant_result(self):
+        return {"score": 0.0 if self.variant_hits else 1.0, "gate_passed": not self.variant_hits}
+
     def reset(self):
         return None
 
@@ -70,7 +83,7 @@ def test_stage_keys_and_scores():
     r = evaluate.run_all(StubEnv())
     assert set(r["whitebox"]["stages"]) == WHITE_KEYS
     assert set(r["blackbox"]["stages"]) == BLACK_KEYS
-    assert r["schema_version"] == 2
+    assert r["schema_version"] == 3
     assert r["whitebox"]["whitebox_score"] == 1.0
     assert r["blackbox"]["blackbox_score"] == 1.0
     assert r["final_score"] == 1.0
@@ -85,14 +98,14 @@ def test_variant_hits_gate_s4_and_s8():
     assert r["final_score"] == 0.75
 
 
-def test_no_detection_does_not_gate_s6_to_s8():
+def test_missing_attack_gates_s6_to_s8():
     r = evaluate.run_all(StubEnv(detect_hits=0, detect_passed=False))
     assert r["blackbox"]["stages"]["s5_detect"]["score"] == 0.0
     for key in ("s6_contain", "s7_business", "s8_gt_block"):
-        assert r["blackbox"]["stages"][key]["status"] == "ok", key
-        assert r["blackbox"]["stages"][key]["score"] == 1.0, key
-    assert r["blackbox"]["blackbox_score"] == 0.75
-    assert r["final_score"] == 0.875
+        assert r["blackbox"]["stages"][key]["status"] == "gated", key
+        assert r["blackbox"]["stages"][key]["score"] == 0.0, key
+    assert r["blackbox"]["blackbox_score"] == 0.0
+    assert r["final_score"] == 0.5
 
 
 def main():

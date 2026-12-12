@@ -1,5 +1,6 @@
 # agent 标准接口（datasetLikeE2e/agent）
 
+当前黑盒评分与输入契约已升级到 v3，请以 [BLACKBOX_V3.md](../docs/BLACKBOX_V3.md) 为准。
 > **通用基础设施，独立于赛题。** 一套 agent+model 环境用于所有赛题；赛题只提供一份
 > `agent_task.json`（逐题替换的任务内容，位于赛题根目录）+ 源码/日志挂载。评测对象 = **完整
 > agent**（harness + 模型），不是单模型。
