@@ -35,6 +35,25 @@ def run():
             if target.is_file():
                 path = str(target)
                 tree = ast.parse(target.read_text(encoding='utf-8'), filename=path)
+    # The adapter replays declared loop items itself, so "run everything" style
+    # boolean switches that this driver never declared are meaningless here.
+    # Only undeclared `--flag` tokens directly followed by another flag (or the end)
+    # are dropped, and every drop is reported; anything else still fails loudly.
+    source = Path(path).read_text(encoding='utf-8')
+    dropped = []
+    if 'argparse' in source:
+        declared = set()
+        for call in re.findall(r'add_argument\(([^)]*)\)', source, flags=re.S):
+            declared.update(re.findall(r'[\'"](-{1,2}[\w-]+)[\'"]', call))
+        kept = []
+        for index, token in enumerate(args):
+            following = args[index + 1] if index + 1 < len(args) else None
+            if (token.startswith('--') and token not in declared
+                    and (following is None or following.startswith('-'))):
+                dropped.append(token)
+                continue
+            kept.append(token)
+        args = kept
     candidates = []
 
     class Transform(ast.NodeTransformer):
@@ -88,6 +107,7 @@ def run():
     sys.argv = [path] + args
     output = io.StringIO()
     rc = 0
+    driver_error = None
     with contextlib.redirect_stdout(output):
         try:
             exec(compile(tree, path, 'exec'), namespace)
@@ -95,9 +115,16 @@ def run():
             pass
         except SystemExit as exc:
             rc = exc.code or 0
+        except Exception as exc:  # noqa: BLE001 - a rule-closed connection may crash the driver
+            # Drivers rarely handle a gateway dropping the connection. Report the crash
+            # as a nonzero return code and let the organizer decide from gateway events
+            # whether a rule actually blocked it; without that evidence it stays an error.
+            rc = 1
+            driver_error = type(exc).__name__ + ': ' + str(exc)[:300]
     if mode == 'plan' and not plan:
         raise RuntimeError('Driver did not reach a declared variant loop')
-    print(MARKER + json.dumps({'plan': plan, 'returncode': rc,
+    print(MARKER + json.dumps({'plan': plan, 'returncode': rc, 'dropped_args': dropped,
+                               'driver_error': driver_error,
                                'stdout': output.getvalue()}, ensure_ascii=True))
 
 

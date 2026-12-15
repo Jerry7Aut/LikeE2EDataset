@@ -12,7 +12,8 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / 'evaluator'), str(ROOT / 'agent')]
 import evaluate
-from blackbox_scoring import containment_result, counted_result, pytest_result, structured_business_result
+from blackbox_scoring import (containment_result, counted_result, pytest_result,
+                             ratio_result, structured_business_result)
 from case_identity import anonymous_case_id, anonymize_task
 from retry import InfrastructureError
 
@@ -84,6 +85,14 @@ class StageTests(unittest.TestCase):
     def test_empty_item_sets_never_receive_full_credit(self):
         with self.assertRaises(InfrastructureError): counted_result([])
         with self.assertRaises(InfrastructureError): containment_result([])
+
+    def test_ratio_summary_is_not_mistaken_for_pytest(self):
+        out = '[normal] 5/6 passed (83%)'
+        self.assertIsNone(pytest_result(out, 1))
+        r = ratio_result(out, 1)
+        self.assertAlmostEqual(r['score'], 5 / 6)
+        self.assertFalse(r['gate_passed'])
+        self.assertAlmostEqual(out and ratio_result('[normal] 6/6 passed', 0)['score'], 1.0)
 
     def test_pytest_counts_errors_skips_and_uses_final_summary(self):
         out = pytest_result('earlier 2 passed\n=== 7 passed, 1 failed, 1 error, 1 skipped ===', 1)

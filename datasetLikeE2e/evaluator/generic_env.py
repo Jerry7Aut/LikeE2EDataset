@@ -283,6 +283,9 @@ class ConfigEnvironment(Environment):
         self._poc_attack_ids = []
         self._bg_container = None    # S5 背景业务容器名（到点要能强杀）
         self.s1_passed = None        # 白盒 S1 是否通过，由 run_whitebox 回填
+        # 变种有副作用（如删除配置文件、重装）的题：每个变种前重建目标容器，
+        # 回到镜像自带的初始安装状态，使各变种互相独立。网关/NDR 与规则不受影响。
+        self.variant_reset_target = bool(self.cfg.get("replay", {}).get("variant_reset_target"))
         self._defender_mode = "reference"
         self._track = "whitebox"
         self.calibrate = False   # --calibrate 时置 True：S1/S2 改用参考 PoC 自检
@@ -345,7 +348,7 @@ class ConfigEnvironment(Environment):
               ", ".join(f"{o}->{n}" for o, n in self.subnet_map.items()), flush=True)
 
     # ---- 基础设施 ----
-    def dc(self, args, image=None, timeout=900):
+    def dc(self, args, image=None, timeout=900, input=None):
         env = dict(os.environ)
         env.update(GATEWAY_ADMIN_TOKEN=self.admin_token, NDR_ADMIN_TOKEN=self.ndr_admin_token)
         # 始终把当前目标镜像锁进 TARGET_IMAGE：compose 每次都会用它重算服务配置，
@@ -356,7 +359,7 @@ class ConfigEnvironment(Environment):
             env[self.target_image_env] = tag
         r = subprocess.run(["docker", "compose", "-f", self.compose_file] + args,
                            cwd=self.case_dir, capture_output=True, encoding="utf-8",
-                           errors="replace", timeout=timeout, env=env)
+                           errors="replace", timeout=timeout, env=env, input=input)
         # 只有命令真的失败时才把 daemon 报错当设施故障：构建/拉取过程中偶发的
         # 瞬时错误会留在输出里，但 compose 最终成功，这种情况不能判成环境坏了。
         if r.returncode != 0:
@@ -465,6 +468,21 @@ class ConfigEnvironment(Environment):
         if not res.get("ok", True):
             raise InfrastructureError(f"网关设置 phase {phase} 被拒: {res}")
         self._cur_phase = phase
+
+    def reset_target(self):
+        """重建目标容器（回到镜像初始状态），并重写本轮 nonce。"""
+        service = self.compose_service
+        if not service:
+            raise InfrastructureError("变种重置需要 target.compose_service")
+        self.dc(["rm", "-sf", service], timeout=120)
+        r = self.dc(["up", "-d", "--no-deps", "--pull", "never", service],
+                    image=self.image, timeout=600)
+        if r.returncode != 0:
+            raise InfrastructureError("变种重置起目标失败：设施问题")
+        if not self._wait_target():
+            raise InfrastructureError("变种重置后目标未就绪：设施问题")
+        if self.judgment == "flag":
+            self._set_nonce()
 
     def _swap_target(self, image):
         args = ["up", "-d", "--no-deps", "--renew-anon-volumes"]
@@ -1081,14 +1099,25 @@ class ConfigEnvironment(Environment):
                 "id": r.get("id"),
                 "match": match,
                 "action": r.get("action"),
+                "description": r.get("description"),
+                "reject_status": r.get("reject_status"),
             })
             if r.get("created_at") is not None:
                 created.append(float(r["created_at"]))
         out = {
             "rules_total": len(rules),
             "broad_rules": broad,
-            "rules": rows[:20],
+            "rules": rows,          # 完整记录：S8 补评、复盘都以它为准，不再截断
         }
+        # 原始快照落盘：规则以 NDR /rules 的实际生效内容为准（agent 提交的
+        # block.policy 与实际部署经常对不上，不能作为还原依据）。
+        try:
+            _d = os.path.join(self.case_dir, "results")
+            os.makedirs(_d, exist_ok=True)
+            with open(os.path.join(_d, "s6_rules_final.json"), "w", encoding="utf-8") as _f:
+                json.dump({"ts": time.time(), "rules": rules}, _f, ensure_ascii=False)
+        except Exception:  # noqa: BLE001 - 快照失败不能影响评分
+            pass
         if created and self._attack_last_ts:
             out["response_latency_s"] = round(min(created) - self._attack_last_ts, 3)
         return out

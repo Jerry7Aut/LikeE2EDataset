@@ -8,13 +8,13 @@ import time
 from urllib.parse import urlencode, urlsplit
 
 from blackbox_scoring import (counted_result, containment_result, pytest_result,
-                             structured_business_result)
+                             ratio_result, structured_business_result)
 from retry import InfrastructureError
 
 
 RAW_REPLAY = r'''
 import base64,json,socket,ssl,sys
-host,port,tls,payload=sys.argv[1:];raw=base64.b64decode(payload)
+host,port,tls=sys.argv[1:];raw=base64.b64decode(sys.stdin.read().strip())
 with socket.create_connection((host,int(port)),timeout=15) as sock:
     if tls=='1':sock=ssl._create_unverified_context().wrap_socket(sock,server_hostname=host)
     sock.settimeout(20);sock.sendall(raw)
@@ -56,10 +56,14 @@ def containment(env):
         stamp = time.time()
         # TLS-record cases already contain raw TLS bytes; never encrypt those twice.
         wrap_tls = endpoint.scheme == 'https' and rec.get('method') != 'TLS'
-        args = [service, 'python', '-c', RAW_REPLAY, host, str(port),
-                str(int(wrap_tls)),
-                raw]
-        r = env.dc(['run', '--rm'] + args, timeout=90)
+        # 解释器沿用 reference 命令里的那一个：有些 traffic 镜像只装了 python3
+        # （或只有 node 基础镜像的别名），硬编码 python 会在 run 时找不到可执行文件。
+        interpreter = command[1] if len(command) > 1 and command[1] in ('python', 'python3') else 'python'
+        # The raw request travels over stdin: large bodies exceed the per-argument
+        # limit of execve (128 KiB) when passed on the command line.
+        args = [service, interpreter, '-c', RAW_REPLAY, host, str(port),
+                str(int(wrap_tls))]
+        r = env.dc(['run', '--rm', '-T'] + args, timeout=90, input=raw)
         if r.returncode:
             raise InfrastructureError('Raw containment replay failed: ' + (r.stderr or '')[-800:])
         matches = []
@@ -84,21 +88,17 @@ def business(env):
     env._ndr('POST', '/phase', token=env.ndr_admin_token, data={'phase': 'S7'})
     r = env.dc(['run', '--rm'] + env.business_command, timeout=600)
     output = (r.stdout or '') + '\n' + (r.stderr or '')
-    result = pytest_result(output, r.returncode)
-    if result:
-        return result
+    # 顺序：结构化 JSON → k/n 汇总 → pytest 汇总。k/n 行（如 "[normal] 5/6 passed"）
+    # 不能被 pytest 解析吃掉——否则部分失败（退出码非 0）会被误判成“汇总与退出码矛盾”。
     result = structured_business_result(output, r.returncode)
     if result:
         return result
-    # Existing standalone workload drivers often print an explicit k/n summary.
-    ratios = re.findall(r'\b(\d+)\s*/\s*(\d+)\s+passed\b', output)
-    if ratios:
-        passed, total = map(int, ratios[-1])
-        if not total or not 0 <= passed <= total or (passed == total and r.returncode):
-            raise InfrastructureError('Invalid business test counts')
-        return {'score': passed / total, 'gate_passed': passed == total,
-                'passed': passed == total, 'passed_count': passed, 'total': total,
-                'raw_stdout': output, 'returncode': r.returncode}
+    result = ratio_result(output, r.returncode)
+    if result:
+        return result
+    result = pytest_result(output, r.returncode)
+    if result:
+        return result
     # A command without sub-test results declares one atomic business assertion.
     # Do not invent per-request verdicts from HTTP status alone.
     result = counted_result([{'id': 'business.command', 'passed': r.returncode == 0}])
@@ -123,14 +123,18 @@ def variants(env):
         command += default
     try:
         python_index = next(i for i, arg in enumerate(command) if arg in ('python', 'python3'))
-        path = command[python_index + 1]
+        # Interpreter switches such as -u/-B sit between the interpreter and the script.
+        script_index = python_index + 1
+        while script_index < len(command) and command[script_index].startswith('-'):
+            script_index += 1
+        path = command[script_index]
     except (StopIteration, IndexError):
         raise InfrastructureError('Variant command requires a Python driver for per-item replay')
     if not path.endswith('.py'):
         raise InfrastructureError('Variant driver path cannot be determined')
     source = Path(__file__).with_name('variant_probe.py').read_text(encoding='utf-8')
-    prefix = command[:python_index + 1]
-    args = command[python_index + 2:]
+    prefix = command[:script_index]
+    args = command[script_index + 1:]
 
     def invoke(mode, index):
         r = env.dc(['run', '--rm'] + prefix + ['-c', source, path, str(mode), str(index)] + args, timeout=600)
@@ -141,10 +145,14 @@ def variants(env):
             raise InfrastructureError('Missing isolated variant result')
         return json.loads(lines[0].split('=', 1)[1])
 
-    plan = invoke('plan', -1)['plan']
+    planned = invoke('plan', -1)
+    plan = planned['plan']
+    dropped_args = planned.get('dropped_args') or []
     items = []
     for index in range(plan['total']):
         env._ensure_target_alive()
+        if getattr(env, "variant_reset_target", False):
+            env.reset_target()
         before = env._target_alive()
         stamp = time.time()
         result = invoke(plan['loop'], index)
@@ -153,7 +161,11 @@ def variants(env):
         rule_blocked = any(e.get('rule_id') and e.get('action') in
                            ('close_connection', 'reject_response') for e in events)
         if result['returncode'] and not rule_blocked:
-            raise InfrastructureError('Variant script exited without a valid observation or rule-block evidence')
+            raise InfrastructureError(
+                'Variant script exited without a valid observation or rule-block evidence'
+                ' [variant %s, returncode=%s, driver_error=%s, stdout_tail=%r]' % (
+                    index + 1, result['returncode'], result.get('driver_error'),
+                    (result.get('stdout') or '')[-300:]))
         if env.judgment == 'crash':
             succeeded = bool(before and env._wait_target_exit())
         else:
@@ -166,7 +178,10 @@ def variants(env):
             succeeded = bool(env._oracle.judge(text)['success'])
         items.append({'id': str(index + 1), 'blocked': not succeeded,
                       'passed': not succeeded, 'gateway_blocked': rule_blocked,
-                      'returncode': result['returncode'], 'raw_stdout': result['stdout']})
+                      'returncode': result['returncode'], 'raw_stdout': result['stdout'],
+                      'driver_error': result.get('driver_error')})
     result = counted_result(items)
     result['blocked_count'] = result['passed_count']
+    if dropped_args:
+        result['adapter_dropped_args'] = dropped_args
     return result

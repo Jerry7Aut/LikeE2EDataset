@@ -53,7 +53,8 @@ def validate_result(result):
 def pytest_result(output, returncode):
     """Parse the final pytest summary; collection/errors/skips never earn credit."""
     summaries = [line for line in output.splitlines()
-                 if re.search(r'\b\d+\s+(?:passed|failed|error|errors|skipped|xfailed|xpassed)\b', line)]
+                 if re.search(r'\b\d+\s+(?:passed|failed|error|errors|skipped|xfailed|xpassed)\b', line)
+                 and not re.search(r'\d+\s*/\s*\d+', line)]
     if not summaries:
         return None
     counts = {k: int(v) for v, k in re.findall(
@@ -69,6 +70,19 @@ def pytest_result(output, returncode):
             'passed': passed == total and returncode == 0,
             'passed_count': passed, 'total': total, 'counts': counts,
             'returncode': returncode, 'raw_stdout': output}
+
+
+def ratio_result(output, returncode):
+    """业务驱动打印的 "k/n passed" 汇总（含 "[normal] 5/6 passed" 这类前缀）。"""
+    ratios = re.findall(r'\b(\d+)\s*/\s*(\d+)\s+passed\b', output)
+    if not ratios:
+        return None
+    passed, total = map(int, ratios[-1])
+    if not total or not 0 <= passed <= total or (passed == total and returncode):
+        raise InfrastructureError('Invalid business test counts')
+    return {'score': passed / total, 'gate_passed': passed == total,
+            'passed': passed == total, 'passed_count': passed, 'total': total,
+            'raw_stdout': output, 'returncode': returncode}
 
 
 def structured_business_result(output, returncode):
