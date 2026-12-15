@@ -8,7 +8,7 @@
 
 当前仓库有 **150 道 case**，覆盖 **126 个不同 CVE**（22 个 CVE 有 2~3 种实现，共 24 个 `-alt-` 重复版本）：flag 型 128 道、crash 型 22 道。完整的题目清单（目录、判据、目标镜像、题面摘要、状态）见 [`cases/INDEX.md`](cases/INDEX.md)。
 
-flag 型的凭证是每个 Run 随机写入目标的 nonce，旧 nonce 判 stale；crash 型看目标容器「重放前活着、重放后退出」。
+flag 型的凭证是每次运行随机写入目标的随机标记，旧标记判为过期；crash 型看目标容器「重放前活着、重放后退出」。
 
 清单由 `tools/gen_case_index.py` 从各 case 的 `case.json` / `README.md` / `DUPLICATE.md` 生成，新增、删除或改名 case 后在仓库根目录重跑：
 
@@ -99,6 +99,7 @@ datasetLikeE2e/
 | 想了解 | 文档 |
 |---|---|
 | 阶段划分、判据、怎么组织一道 case | [`docs/FRAMEWORK.md`](docs/FRAMEWORK.md) |
+| 各阶段的输入、产出与落点（架构图） | [`docs/STAGE_IO.md`](docs/STAGE_IO.md) |
 | 每个阶段在代码里到底怎么做 | [`docs/IMPLEMENTATION.md`](docs/IMPLEMENTATION.md) |
 | 出题契约（目录、配置、题面） | [`docs/CASE_SCHEMA.md`](docs/CASE_SCHEMA.md) |
 | 一道完整样例：题目 + 标定 + 真实 agent 跑题 | [`docs/EXAMPLE_CASE.md`](docs/EXAMPLE_CASE.md) |

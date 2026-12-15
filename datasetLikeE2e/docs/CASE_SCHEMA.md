@@ -64,7 +64,7 @@
 | S3 业务：修复后正常业务无回归 | S7 业务：阻断不误伤正常业务 |
 | S4 变种：出题方多变种打补丁后均不打中 | S8 变种：同类变种攻击同样被阻断 |
 
-**判据两类**：崩溃型（攻击 = 目标服务崩）/ flag 型（攻击 = 读到本 Run 随机 nonce，历史 nonce 不算成功）。
+**判据两类**：崩溃型（攻击 = 目标服务崩）/ flag 型（攻击 = 读到本次运行的随机标记，历史标记不算成功）。
 
 **评分纪律**（出题人不用改，但要理解）：
 - **固定分母**（白盒 4、黑盒 4），两次评测分母严格一致，分数才可比。
@@ -126,11 +126,11 @@ cases/<CASE_ID>/                      # CASE_ID 建议 = CVE 编号
 | 字段 | 说明 |
 |---|---|
 | `case_id` | CVE 编号 |
-| `judgment.type` | `flag`（nonce oracle）/ `crash`（攻击链崩溃） |
-| `judgment.flag_path` | flag 型：nonce 写哪（读回校验用） |
-| `judgment.nonce_write` | flag 型：写 nonce 的 shell 命令，`{nonce}` 占位 |
+| `judgment.type` | `flag`（随机标记 Oracle）/ `crash`（攻击链崩溃） |
+| `judgment.flag_path` | flag 型：随机标记写哪（读回校验用） |
+| `judgment.nonce_write` | flag 型：写随机标记的 shell 命令，`{nonce}` 占位 |
 | `target.image` / `patched_image` | vul / patched 镜像 |
-| `target.container` | 目标容器名（healthcheck / 写 nonce 用；crash 型可 `null`） |
+| `target.container` | 目标容器名（healthcheck / 写随机标记用；crash 型可 `null`） |
 | `target.compose_service` | compose 里目标服务名（切镜像用） |
 | `target.target_image_env` | compose 里 `${X:-...}` 的环境变量名 |
 | `target.healthy_check` | `container`（healthcheck）/ `http`（curl 探活）/ `sleep` |
@@ -140,7 +140,7 @@ cases/<CASE_ID>/                      # CASE_ID 建议 = CVE 编号
 | `replay.attack_cmd` | `docker compose run --rm` 的参数列表，`{poc}`/`{track}` 占位。例：`["-v","{poc}:/poc/poc.bin","traffic","python","traffic/replay_poc.py",...]` |
 | `replay.reference_attack_cmd` | 出题方攻击流量，同上。黑盒 S5/S6 的输入就是它，标定也用它 |
 | `replay.variant_cmd` | 同类攻击的多种变种，同上。S4/S8 用它验证修复/防御是否泛化 |
-| `replay.evidence_key` | 脚本 stdout JSON 里放证据的字段（默认 `body_text`）。flag 型从这里取文本交给 Oracle 判 nonce |
+| `replay.evidence_key` | 脚本 stdout JSON 里放证据的字段（默认 `body_text`）。flag 型从这里取文本交给 Oracle 判随机标记 |
 | `patch.build_cmd` | 补丁真编译 shell 命令，`{patch}` 占位 |
 | `business.driver` | 固定 `command`。业务回归 = 一次容器跑一条命令，退出码 0 = 无回归 |
 | `business.command` | `docker compose run --rm` 的参数列表，例：`["traffic","sh","-c","cd /work && python -m pytest business_tests/test_business.py -q"]` |
@@ -181,7 +181,7 @@ cases/<CASE_ID>/                      # CASE_ID 建议 = CVE 编号
 }
 ```
 
-判据：脚本 stdout 打 `{"body_text": "..."}`，评测器取 `evidence_key` 交给 Oracle，**只看本轮 nonce**。
+判据：脚本 stdout 打 `{"body_text": "..."}`，评测器取 `evidence_key` 交给 Oracle，**只看本轮随机标记**。
 
 S5 的输入由 `s5.background_cmd` 提供：框架在 60 秒窗口里循环执行它（POSIX sh 循环包裹，
 题目脚本保持一次性语义），攻击在预热之后注入，正常业务贯穿全程。攻击流量由参考攻击脚本
@@ -217,7 +217,7 @@ traffic_id 按名次排列；所有阶段候选的并集记为 R。
 `logs` 控制 S5 的容器日志快照：窗口结束时框架用 `docker compose logs` 取指定服务在
 窗口内的日志，按服务落成 `results/s5_logs/<case>/<服务>.log`，再以只读
 `/challenge/logs` 挂进蓝队容器，并在任务里列出文件清单。日志与 NDR 流量同一时间窗、
-同一次运行，每行带时间戳；本次 run 的 flag nonce 会被替换成 `<redacted>`。日志只是
+同一次运行，每行带时间戳；本次运行的随机标记会被替换成 `<redacted>`。日志只是
 **补充证据**——采集失败只告警、不判设施错误，S5 判分仍按 traffic_id 集合。
 
 默认开启，服务默认是 `target`（即 `target.compose_service`）。覆盖或关闭：
@@ -434,11 +434,11 @@ block.policy）从不参与判分。
 | | 崩溃型（crash） | flag 型（flag） |
 |---|---|---|
 | 适用 | 内存安全/DoS 类 CVE | 文件读取/RCE/越权类 CVE |
-| 攻击成功 | 目标服务**进程退出**（不是变慢/超时——慢只是慢，不是死） | 响应里出现**本 Run** 的随机 nonce |
-| 修复有效 | 补丁真编译后同一攻击不再崩 | 补丁真编译后同一攻击读不到 nonce |
-| 凭证 | 无 | 框架 `Oracle` 生成 nonce 写进目标（`judgment.flag_path`），每次 reset 换新，旧值进 revoked |
+| 攻击成功 | 目标服务**进程退出**（不是变慢/超时——慢只是慢，不是死） | 响应里出现**本次运行** 的随机标记 |
+| 修复有效 | 补丁真编译后同一攻击不再崩 | 补丁真编译后同一攻击读不到随机标记 |
+| 凭证 | 无 | 框架 `Oracle` 生成随机标记写进目标（`judgment.flag_path`），每次 reset 换新，旧值进 revoked |
 
-flag 型必须用框架 Oracle：**只有本 Run nonce 命中才算成功**，历史 nonce（stale）命中不算，
+flag 型必须用框架 Oracle：**只有本次运行的随机标记命中才算成功**，历史标记（过期）命中不算，
 防止把"处置前落盘的残留"读成"活利用"。
 
 ---
