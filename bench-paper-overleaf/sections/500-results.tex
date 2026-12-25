@@ -1,0 +1,67 @@
+\section{Results}
+\label{sec:results}
+
+This section reports the first evaluation. All numbers below are placeholders until the runs are complete; they must be filled from the evaluator's summary report (one row per configuration, one column per stage) and must not be copied from earlier preliminary runs, whose budgets and case sets differ.
+
+\subsection{Main Results}
+\label{sec:main}
+
+\begin{table*}[t]
+\centering
+\caption{Stage pass rates (\%) across all \numcases cases for each agent configuration. W = white-box track, B = black-box track. Gated stages count as failures. Budgets are those in \cref{sec:budget}.}
+\label{tab:main_results}
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{llcccc|cccc|cc}
+\toprule
+\multirow{2}{*}{\textbf{Model}} & \multirow{2}{*}{\textbf{Harness}} & \multicolumn{4}{c|}{\textbf{White-box}} & \multicolumn{4}{c|}{\textbf{Black-box}} & \multicolumn{2}{c}{\textbf{Score}} \\
+ & & S1 & S2 & S3 & S4 & S5 & S6 & S7 & S8 & W & B \\
+\midrule
+\todo{model A} & \todo{harness A} & -- & -- & -- & -- & -- & -- & -- & -- & -- & -- \\
+\todo{model B} & \todo{harness B} & -- & -- & -- & -- & -- & -- & -- & -- & -- & -- \\
+\todo{model C} & \todo{harness C} & -- & -- & -- & -- & -- & -- & -- & -- & -- & -- \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\paragraph{White-box versus black-box.}
+\todo{compare the two tracks for the same configuration. Check whether the white-box S1 rate and the black-box S5 rate are correlated across cases, and report the gated counts for S2--S4 and S7--S8.}
+
+\paragraph{Repair without exploitation, and the reverse.}
+\todo{report cases where S2 passes but S1 fails (gated) and cases where S6 passes without S5 detection. Explain these with trajectories.}
+
+\subsection{Effect of Budget}
+\label{sec:budget_ablation}
+
+\cref{tab:budget} is reserved for runs of one configuration at three time limits on the same case set. \todo{choose the configuration, run the ablation, and fill the table}
+
+\begin{table}[t]
+\centering
+\caption{Stage pass rates (\%) under different time limits (placeholder). The limit applies to the white-box session.}
+\label{tab:budget}
+\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Limit} & \textbf{S1} & \textbf{S2} & \textbf{S3} & \textbf{S4} \\
+\midrule
+15 min & -- & -- & -- & -- \\
+30 min & -- & -- & -- & -- \\
+60 min & -- & -- & -- & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Failure Analysis}
+\label{sec:failures}
+
+Failures on each track map to the stage that failed, which gives a direct diagnosis.
+\begin{itemize}[leftmargin=*, itemsep=2pt, topsep=4pt]
+    \item \textbf{Miss (S5).} The defender did not submit the alerts that identify the attack request. \todo{count and examples}
+    \item \textbf{Ineffective block (S6).} The rule was deployed but the replayed attack still succeeded. \todo{count and examples}
+    \item \textbf{Business regression (S7).} The rule blocked legitimate traffic. \todo{count and examples}
+    \item \textbf{Narrow fix (S4, S8).} The repair or the rule stopped the reference attack but not a hidden variant that reaches the same root cause. \todo{count and examples}
+    \item \textbf{Environment failure (invalid).} Build or start failures are excluded from scores and reported separately. \todo{count}
+\end{itemize}
+
+\todo{add one trajectory excerpt per failure type, with the relevant tool calls and the evaluator's stage output}

@@ -1,0 +1,112 @@
+%%%%%%%% ACL template %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% Project: SecRelay -- CVE-driven benchmark, white-box repair (S1--S4) + black-box defense (S5--S8).
+% Style files: acl.sty and acl_natbib.bst from https://github.com/acl-org/acl-style-files
+% Compile with pdfLaTeX (same as the Overleaf "ACL" template).
+
+\documentclass[11pt]{article}
+
+% review = anonymous submission with line numbers; final = camera-ready;
+% preprint = non-anonymous with page numbers.
+\usepackage[review]{acl}
+
+% ---------- Standard ACL includes ----------
+\usepackage{times}
+\usepackage{latexsym}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{microtype}
+\usepackage{graphicx}
+
+% ---------- Packages used by this paper ----------
+\usepackage{booktabs}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{mathtools}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc,fit,backgrounds,shapes.geometric}
+\usepackage{pifont}
+\usepackage{multirow}
+\usepackage{makecell}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage{xspace}
+% Load after acl.sty (which loads hyperref and natbib).
+\usepackage[capitalize,noabbrev]{cleveref}
+
+% ---------- Project macros (edit here) ----------
+% Public name: SecRelay (arXiv title and website use the same name).
+\newcommand{\sysname}{\textsc{SecRelay}\xspace}
+% Counts: taken from the 189-case set on 2026-12-22, before the planned case revision.
+% (cases/INDEX.md is older and lists 144 cases; do not use it until regenerated.)
+\newcommand{\numcases}{189\xspace}   % case directories
+\newcommand{\numcvecases}{173\xspace} % CVE-based cases
+\newcommand{\numsynth}{16\xspace}    % synthetic cases without a CVE
+\newcommand{\numcves}{140\xspace}    % distinct CVE identifiers
+\newcommand{\numalt}{33\xspace}      % extra implementations of an already covered CVE
+\newcommand{\numflag}{166\xspace}    % flag-judged cases
+\newcommand{\numcrash}{23\xspace}    % crash-judged cases
+% Visible placeholder for anything still to be filled from experiments
+\newcommand{\todo}[1]{\textcolor{red}{\textbf{[TODO: #1]}}}
+
+% Circle markers for comparison table
+\newcommand*\emptycirc[1][1ex]{\tikz\draw (0,0) circle (#1);}
+\newcommand*\halfcirc[1][1ex]{%
+  \begin{tikzpicture}
+  \draw[fill] (0,0)-- (90:#1) arc (90:270:#1) -- cycle ;
+  \draw (0,0) circle (#1);
+  \end{tikzpicture}}
+\newcommand*\fullcirc[1][1ex]{\tikz\fill (0,0) circle (#1);}
+
+% Listing style for agent prompts / commands
+\lstdefinestyle{promptstyle}{
+  basicstyle=\ttfamily\scriptsize,
+  backgroundcolor=\color{gray!5},
+  frame=single, framerule=0.5pt, rulecolor=\color{gray!50},
+  breaklines=true, columns=fullflexible, keepspaces=true,
+  xleftmargin=3mm, xrightmargin=3mm, aboveskip=1em, belowskip=1em,
+}
+
+\title{\sysname: Benchmarking Security Agents across Vulnerability Repair and Runtime Defense}
+
+% Author block is a placeholder; review mode anonymizes it.
+\author{Author One \\
+  Affiliation One \\
+  City, Country \\
+  \texttt{author@example.org} \\\And
+  Author Two \\
+  Affiliation Two \\
+  City, Country \\
+  \texttt{author2@example.org} \\}
+
+\hyphenation{CyberGym CWEval SeCodePLT SecRepoBench SecureAgentBench PatchAgent SecRelay Cybench BountyBench PrimeVul}
+
+\begin{document}
+\maketitle
+
+\input{sections/000-abstract}
+\input{sections/100-intro}
+\input{sections/200-related}
+\input{sections/300-benchmark}
+\input{sections/400-eval-setup}
+\input{sections/500-results}
+\input{sections/600-conclusion}
+
+% Acknowledgements: final version only.
+% \section*{Acknowledgements}
+
+\input{sections/impact}
+
+\bibliography{references}   % style is set by acl.sty (acl_natbib)
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% APPENDIX
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\clearpage
+\onecolumn
+\appendix
+\crefalias{section}{appendix}
+\input{sections/appendix}
+
+\end{document}

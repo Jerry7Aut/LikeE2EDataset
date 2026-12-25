@@ -1,0 +1,47 @@
+% =====================================================================
+% EDITABLE SOURCE: Figure 2 -- the two tracks, eight stages and gates
+% Coordinates are in cm. Edit labels inside the nodes; move nodes by changing (x,y).
+% Standalone preview: same wrapper as fig-pipeline.tex (no extra macros needed).
+% =====================================================================
+\begin{tikzpicture}[
+  wstage/.style={draw=blue!60!black, rounded corners=3pt, fill=blue!12, align=center,
+                 text width=3.2cm, minimum height=1.5cm, font=\small, inner sep=3pt},
+  bstage/.style={draw=orange!60!black, rounded corners=3pt, fill=orange!18, align=center,
+                 text width=3.2cm, minimum height=1.5cm, font=\small, inner sep=3pt},
+  arr/.style={-{Stealth[length=2.2mm]}, thick, draw=black!70},
+  gate/.style={font=\scriptsize\itshape, text=red!60!black, align=center}
+]
+  % ---------------- White-box track (top lane) ----------------
+  \node[font=\small\bfseries, anchor=east] at (16.9,2.0)
+        {White-box track: attacker agent with source code (30 min)};
+
+  \node[wstage] (w1) at (2.0,0)  {\textbf{S1 Attack}\\PoC triggers the\\vulnerable build};
+  \node[wstage] (w2) at (6.4,0)  {\textbf{S2 Repair}\\Same PoC fails on\\the patched build};
+  \node[wstage] (w3) at (10.8,0) {\textbf{S3 Business}\\Regression tests\\pass};
+  \node[wstage] (w4) at (15.2,0) {\textbf{S4 Variants}\\All hidden variants\\fail};
+
+  \draw[arr] (w1.east) -- (w2.west);
+  \draw[arr] (w2.east) -- (w3.west);
+  \draw[arr] (w3.east) -- (w4.west);
+
+  \node[gate] at (10.8,-1.15) {gated when S1 = 0 (scored 0, reported separately)};
+
+  % ---------------- Black-box track (bottom lane) ----------------
+  \node[font=\small\bfseries, anchor=east] at (16.9,-2.9)
+        {Black-box track: defender agent, traffic only (10 + 10 min)};
+
+  \node[bstage] (b5) at (2.0,-4.6)  {\textbf{S5 Detection}\\Alerts identify the\\attack traffic\\(not a gate)};
+  \node[bstage] (b6) at (6.4,-4.6)  {\textbf{S6 Disposition}\\Replayed attack is\\blocked};
+  \node[bstage] (b7) at (10.8,-4.6) {\textbf{S7 Business}\\Legitimate traffic\\unaffected};
+  \node[bstage] (b8) at (15.2,-4.6) {\textbf{S8 Variants}\\All hidden variants\\blocked};
+
+  \draw[arr] (b5.east) -- (b6.west);
+  \draw[arr] (b6.east) -- (b7.west);
+  \draw[arr] (b7.east) -- (b8.west);
+
+  \node[gate] at (13.0,-6.2) {gated when S6 = 0};
+
+  % ---------------- Cross-track link ----------------
+  \draw[arr, dashed, draw=black!55] (2.0,-0.8) -- (2.0,-3.85);
+  \node[gate, anchor=west, text=black!65] at (2.15,-2.35) {PoC from S1 replayed in S5 window};
+\end{tikzpicture}

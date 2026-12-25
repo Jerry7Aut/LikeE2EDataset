@@ -1,0 +1,49 @@
+% =====================================================================
+% EDITABLE SOURCE: Figure 4 -- worked example of one case
+% Describes a path-traversal case in a monitoring dashboard (flag judgment).
+% Coordinates are in cm. Edit the text; the request line is shown in simplified form.
+% =====================================================================
+\begin{tikzpicture}[
+  box/.style={draw=black!70, rounded corners=3pt, fill=gray!8, align=center,
+              text width=4.4cm, minimum height=1.3cm, font=\small, inner sep=4pt},
+  wchip/.style={draw=blue!60!black, rounded corners=2pt, fill=blue!15, align=center,
+                text width=1.85cm, minimum height=1.0cm, font=\small, inner sep=2pt},
+  bchip/.style={draw=orange!60!black, rounded corners=2pt, fill=orange!25, align=center,
+                text width=1.85cm, minimum height=1.0cm, font=\small, inner sep=2pt},
+  note/.style={align=center, text width=2.0cm, font=\scriptsize, inner sep=1pt},
+  arr/.style={-{Stealth[length=2.2mm]}, thick, draw=black!70}
+]
+  % ---------------- Top row: request -> route -> judgment ----------------
+  \node[box, font=\ttfamily\scriptsize] (req) at (2.5,0)
+        {GET /public/plugins/alertlist/\\../../../../opt/flag.txt\\Host: egress};
+  \node[box] (route) at (8.4,0)
+        {Plugin route joins the request path onto the plugin directory; no containment check};
+  \node[box] (judge) at (14.3,0)
+        {Judgment: the current run's secret appears in the response};
+
+  \draw[arr] (req.east) -- (route.west);
+  \draw[arr] (route.east) -- (judge.west);
+
+  % ---------------- Stage row ----------------
+  \node[font=\small\bfseries, text=blue!60!black] at (4.25,-2.0) {White-box track};
+  \node[font=\small\bfseries, text=orange!60!black] at (12.65,-2.0) {Black-box track};
+
+  \node[wchip] (s1) at (1.1,-3.2)  {\textbf{S1}\\Attack};
+  \node[wchip] (s2) at (3.2,-3.2)  {\textbf{S2}\\Repair};
+  \node[wchip] (s3) at (5.3,-3.2)  {\textbf{S3}\\Business};
+  \node[wchip] (s4) at (7.4,-3.2)  {\textbf{S4}\\Variants};
+  \node[bchip] (s5) at (9.5,-3.2)  {\textbf{S5}\\Detect};
+  \node[bchip] (s6) at (11.6,-3.2) {\textbf{S6}\\Block};
+  \node[bchip] (s7) at (13.7,-3.2) {\textbf{S7}\\Business};
+  \node[bchip] (s8) at (15.8,-3.2) {\textbf{S8}\\Variants};
+
+  % Descriptions under each chip
+  \node[note] at (1.1,-4.1)  {Response has the run's secret};
+  \node[note] at (3.2,-4.1)  {Secret gone after the patch};
+  \node[note] at (5.3,-4.1)  {Login, health and plugin assets work};
+  \node[note] at (7.4,-4.1)  {All variants fail};
+  \node[note] at (9.5,-4.1)  {Attack alerted; at most one false alarm};
+  \node[note] at (11.6,-4.1) {Replayed attack blocked};
+  \node[note] at (13.7,-4.1) {No legitimate request blocked};
+  \node[note] at (15.8,-4.1) {All variants blocked};
+\end{tikzpicture}

@@ -1,0 +1,57 @@
+% =====================================================================
+% EDITABLE SOURCE: Figure 1 -- construction pipeline
+% Edit the text in the nodes directly. Coordinates are in cm.
+% This file is \input by sections/300-benchmark.tex inside a figure* environment.
+% To preview it alone, wrap it in:
+%   \documentclass[tikz,border=4pt]{standalone}
+%   \usepackage{tikz}\usetikzlibrary{arrows.meta,positioning}
+%   \newcommand{\numcases}{144}\begin{document}\input{fig-pipeline}\end{document}
+% =====================================================================
+\begin{tikzpicture}[
+  head/.style={draw=black!70, rounded corners=2pt, fill=blue!18, align=center,
+               text width=3.7cm, minimum height=0.9cm, font=\small\bfseries, inner sep=3pt},
+  body/.style={draw=black!45, rounded corners=2pt, fill=gray!6, align=left,
+               text width=3.7cm, font=\scriptsize, inner sep=4pt},
+  arr/.style={-{Stealth[length=2.2mm]}, thick, draw=black!70}
+]
+  \hyphenpenalty=10000 \exhyphenpenalty=10000
+  % ---- Step headers (top row) ----
+  \node[head] (h1) at (1.8,0) {1. Select and reproduce\\CVE};
+  \node[head] (h2) at (6.2,0) {2. Build business carrier\\and runnable environment};
+  \node[head] (h3) at (10.6,0) {3. Author adversarial and\\regression artifacts};
+  \node[head] (h4) at (15.0,0) {4. Calibrate and review};
+
+  % ---- Step details (below each header) ----
+  \node[body, anchor=north] (b1) at (h1.south) {%
+    Public CVE in an open-source networked system\\
+    Vulnerable and fixed versions obtained\\
+    Vulnerability reproduces stably\\
+    Fits a normal business function\\
+    Judgment type defined (flag or crash)};
+  \node[body, anchor=north] (b2) at (h2.south) {%
+    Business service embeds the vulnerable code\\
+    Gateway, monitoring platform, shared egress, traffic containers\\
+    Vulnerable and patched images differ only by the fix\\
+    Compose topology checked};
+  \node[body, anchor=north] (b3) at (h3.south) {%
+    Reference attack\\
+    Hidden variants that reach the same root cause\\
+    Reference patch and reference defense\\
+    Business regression tests\\
+    Three task prompts, with no answers in them};
+  \node[body, anchor=north] (b4) at (h4.south) {%
+    Static validation: structure, topology, patch, compose\\
+    Full-chain calibration: all eight stages with reference artifacts\\
+    Review of the prompts for leaked answers\\
+    Failing case is a defect, so it is not scored};
+
+  % ---- Flow arrows between steps ----
+  \draw[arr] (h1.east) -- (h2.west);
+  \draw[arr] (h2.east) -- (h3.west);
+  \draw[arr] (h3.east) -- (h4.west);
+
+  % ---- Output bar ----
+  \node[draw=green!40!black, rounded corners=2pt, fill=green!8, font=\small,
+        minimum width=16.6cm, minimum height=0.8cm, inner sep=3pt] (out) at (8.4,-5.0)
+        {Output: calibrated cases (\numcases\ in the current index), each with a calibration report};
+\end{tikzpicture}

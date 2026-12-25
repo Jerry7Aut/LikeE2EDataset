@@ -1,0 +1,52 @@
+% =====================================================================
+% EDITABLE SOURCE: Figure 3 -- runtime topology of a black-box case
+% Coordinates are in cm. Network names (entry_net, gateway_net, ...) are labels;
+% see the table in the appendix for which components each network connects.
+% =====================================================================
+\begin{tikzpicture}[
+  comp/.style={draw=black!70, rounded corners=3pt, fill=gray!8, align=center,
+               text width=3.2cm, minimum height=1.2cm, font=\small, inner sep=3pt},
+  gw/.style={comp, fill=blue!12},
+  def/.style={comp, fill=orange!18},
+  arr/.style={-{Stealth[length=2.2mm]}, thick, draw=black!70},
+  net/.style={font=\scriptsize\ttfamily, text=black!70, align=center},
+  dashedarr/.style={-{Stealth[length=2.2mm]}, thick, dashed, draw=black!55}
+]
+  % ---------------- Data plane (top row) ----------------
+  \node[comp] (traffic) at (1.6,0)  {Attack and normal\\traffic containers};
+  \node[comp] (egress)  at (6.0,0)  {Shared egress\\(one source address)};
+  \node[gw]   (gateway) at (10.4,0) {Gateway\\(enforces rules)};
+  \node[comp] (target)  at (14.8,0) {Target\\(vulnerable or patched image)};
+
+  \draw[arr] (traffic.east) -- (egress.west);
+  \draw[arr] (egress.east)  -- (gateway.west);
+  \draw[arr] (gateway.east) -- (target.west);
+
+  \node[net] at (3.8,0.95) {entry\_net};
+  \node[net] at (8.2,0.95) {gateway\_net};
+  \node[net] at (12.6,0.95) {target\_net};
+
+  % ---------------- Monitoring and defense (bottom row) ----------------
+  \node[comp] (ndr)     at (10.4,-3.6) {Traffic monitoring\\platform};
+  \node[def]  (blue)    at (14.8,-3.6) {Defender agent\\(detection, disposition)};
+  \node[comp] (evaluator) at (5.2,-3.6) {Evaluator\\(host)};
+
+  % Gateway mirrors raw requests to the platform (solid, upward flow)
+  \draw[arr] (9.8,-0.6) -- (9.8,-2.95);
+  \node[net, anchor=east] at (9.6,-1.8) {mirror};
+
+  % Platform pushes rules back to the gateway (dashed)
+  \draw[dashedarr] (11.0,-2.95) -- (11.0,-0.6);
+  \node[net, anchor=west] at (11.2,-1.8) {rules};
+
+  % Defender reads and submits through the platform only
+  \draw[arr, <->] (blue.west) -- (ndr.east);
+  \node[net] at (12.6,-4.55) {blue\_net};
+
+  % Evaluator management access (dashed, horizontal)
+  \draw[dashedarr] (evaluator.east) -- (ndr.west);
+  \node[net] at (7.8,-3.2) {mgmt\_net};
+
+  \node[font=\scriptsize\itshape, text=black!65, align=center] at (14.8,-5.9)
+        {Defender sees only the platform;\\the gateway's rule hits are not visible};
+\end{tikzpicture}

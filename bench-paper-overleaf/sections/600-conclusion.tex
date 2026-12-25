@@ -1,0 +1,6 @@
+\section{Conclusion and Future Work}
+\label{sec:conclusion}
+
+We presented \sysname, a CVE-driven benchmark that evaluates AI agents on two tracks built around the same vulnerability: a white-box repair track and a black-box defense track. Each track has four binary stages with explicit gating, and every stage is judged by real compilation and replay. The benchmark currently contains \numcases cases, of which \numcvecases cover \numcves CVEs and \numsynth are synthetic scenarios. \todo{one sentence on the main finding}.
+
+Future work has three directions. First, we will increase the number of cases and the diversity of vulnerability classes and software; \todo{state the planned scope}. Second, we will reduce the cost of calibrating each case, since this is currently the main limit on scale. Third, we will study feedback loops in which defense results are returned to the repair agent, so that the two tracks can inform each other rather than being scored separately.

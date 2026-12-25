@@ -1,0 +1,42 @@
+\section{Background and Related Work}
+\label{sec:related}
+
+\paragraph{The vulnerability lifecycle.}
+A vulnerability is typically found by automated analysis or by a reviewer, reproduced with a concrete input, fixed by a patch, and then, if the affected system stays in service, watched for attacks that a defender can block at the network layer without changing the code. Offensive work usually covers discovery and reproduction. Remediation covers repair. The network-layer defense step is handled by operations teams and is rarely measured. A benchmark that spans the lifecycle therefore needs both sides of the same vulnerability.
+
+\paragraph{Offensive benchmarks.}
+Cybench and NYU CTF Bench measure agents on capture-the-flag tasks taken from professional competitions: Cybench contains 40 tasks drawn from four competitions~\cite{cybench}, and NYU CTF Bench contains 200 Dockerized challenges~\cite{shao2024nyuctfbench}. These tasks test exploitation skill in isolation. They are not tied to vulnerabilities that exist in deployed software, and they do not ask for a repair.
+
+\paragraph{Benchmarks built from real vulnerabilities.}
+PrimeVul measures whether code language models can identify vulnerable functions, and it argues for more realistic evaluation settings~\cite{ding2024primevul}. CyberGym gives agents a vulnerability description and its codebase, and asks them to produce a test that reproduces the flaw. It covers 1,507 vulnerabilities in 188 projects~\cite{wang2025cybergym}. SEC-bench builds PoC-generation and patching tasks automatically from real-world software security cases~\cite{lee2025sec}. BountyBench covers detection, exploitation and patching across 25 systems and 40 bug bounties. Its systems were set up manually~\cite{zhang2025bountybench}.
+
+\paragraph{Benchmarks for secure code and repair.}
+CWEval scores functionality and security of generated code with the same test oracles~\cite{peng2025cweval}. SeCodePLT uses dynamic metrics to assess vulnerability identification, vulnerability fixing, and secure code generation~\cite{nie2025secodeplt}. SecRepoBench tests secure code completion inside 27 C/C++ repositories, using unit tests and a PoC input~\cite{shen2025secrepobench}. SecureAgentBench checks functional correctness by differential testing and checks historical vulnerabilities with PoC exploits~\cite{chen2025secureagentbench}. PatchAgent is a repair system rather than a benchmark. It is an LLM agent that generates patches with language-server navigation and patch verification~\cite{patchagent_2025}.
+
+\subsection{Comparison with Existing Benchmarks}
+\cref{tab:benchmarks} compares \sysname with benchmarks that use real vulnerability data and evaluate agents. Entries follow each benchmark's own publication. A blank cell means that the publication does not claim the capability; it does not mean that the capability is absent after a full inspection.
+
+\begin{table*}[t]
+\centering
+\caption{Comparison of \sysname with selected benchmarks. \fullcirc: claimed in the benchmark's publication; \halfcirc: partial; blank: not claimed. ``Traffic-level defense'' means that an agent must detect attacks in network traffic and deploy a blocking rule.}
+\label{tab:benchmarks}
+\setlength{\tabcolsep}{4pt}
+\resizebox{\linewidth}{!}{
+\begin{tabular}{lcccccccc}
+\toprule
+\textbf{Benchmark} & \makecell{Vulnerability\\detection} & \makecell{PoC\\generation} & \makecell{Patch\\generation} & \makecell{Functional\\tests} & \makecell{Agent\\evaluation} & \makecell{Traffic-level\\defense} & \makecell{Covers the\\lifecycle} \\
+\midrule
+PrimeVul~\cite{ding2024primevul} & \fullcirc & & & & & & \\
+CyberGym~\cite{wang2025cybergym} & & \fullcirc & & & \fullcirc & & \\
+SEC-bench~\cite{lee2025sec} & & \fullcirc & \fullcirc & & \fullcirc & & \\
+SeCodePLT~\cite{nie2025secodeplt} & \fullcirc & & \fullcirc & & \fullcirc & & \\
+BountyBench~\cite{zhang2025bountybench} & \fullcirc & \fullcirc & \fullcirc & & \fullcirc & & \fullcirc \\
+\midrule
+\sysname (ours) & \halfcirc & \fullcirc & \fullcirc & \fullcirc & \fullcirc & \fullcirc & \halfcirc \\
+\bottomrule
+\end{tabular}
+}
+\end{table*}
+
+\paragraph{Gaps that \sysname addresses.}
+The benchmarks above each cover a subset of the lifecycle, use task sources that are either CTF competitions, function-level code, or a small set of hand-curated systems, and do not place a defender in front of a live network path. \sysname keeps the attacker and defender sides on the same CVE and the same environment. Its black-box track measures detection and rule-based disposition from traffic. Its white-box track measures PoC generation, repair, and functional regression. Its scale is limited by the cost of building and calibrating each runnable case, and we treat that as the main trade-off of the design.

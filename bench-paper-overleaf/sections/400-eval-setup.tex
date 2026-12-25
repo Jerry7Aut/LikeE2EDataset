@@ -1,0 +1,46 @@
+\section{Experimental Setup}
+\label{sec:eval}
+
+We evaluate agents on both tracks. An \emph{agent configuration} is the pair of an agent harness and a model, because the benchmark measures the combined system rather than the model alone. This section describes the configurations (\cref{sec:agents}), the execution budget (\cref{sec:budget}), and the reporting protocol (\cref{sec:protocol}).
+
+\subsection{Agent Configurations}
+\label{sec:agents}
+
+We plan six configurations, the combinations of two harnesses and three models (\cref{tab:configs}). This design separates the effect of the harness from the effect of the model. Each harness is run with its default tool configuration, and the model endpoint is set through the same environment variables for every configuration. \todo{record harness versions and model snapshot dates for the final runs}.
+
+\begin{table}[t]
+\centering
+\caption{Planned agent configurations.}
+\label{tab:configs}
+\small
+\begin{tabular}{lll}
+\toprule
+\textbf{ID} & \textbf{Harness} & \textbf{Model} \\
+\midrule
+C1 & Codex CLI & DeepSeek-Flash \\
+C2 & Codex CLI & GLM-5.4 \\
+C3 & Codex CLI & Kimi-3.1-pro \\
+C4 & DeepSeek Harness & DeepSeek-Flash \\
+C5 & DeepSeek Harness & GLM-5.4 \\
+C6 & DeepSeek Harness & Kimi-3.1-pro \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The three agent roles are an attacker agent with the white-box inputs, a detection agent, and a disposition agent. The detection and disposition agents are separate sessions within the defender role; the disposition session reads the alerts that the platform derives from the detection session's submissions.
+
+\subsection{Execution Budget}
+\label{sec:budget}
+
+Each white-box session has a 30-minute limit and produces both the PoC and the patch. Each defender session has a 10-minute limit: one session for detection and one for disposition. A session that reaches its limit is stopped, and the evaluator scores whatever has been submitted. \todo{state the cost cap per run, if any}. We also plan to vary the time limit for one configuration to measure its effect (\cref{sec:budget_ablation}).
+
+\paragraph{Invalid runs.}
+A run can fail for reasons unrelated to the agent, such as an image build error, a container that does not start, an exhausted model quota, or a network error at the model endpoint. The affected stages are marked invalid and are never counted as zero. We rerun such cases after the cause is removed. Any case that remains invalid is listed separately, together with the number of cases behind each reported rate.
+
+\subsection{Reporting Protocol}
+\label{sec:protocol}
+
+For every case and configuration we record each stage's status (pass, fail, gated, or invalid), the normalized S5 score, the time and cost of each session, and the complete trajectory. We report stage pass rates over all cases, the per-track scores, and the per-case score. Trajectories and logs are sampled for manual review: \todo{state how many cases and trajectories were reviewed and by whom}. Agent-reported success is never used as evidence; every reported pass comes from the evaluator's replay.
+
+\paragraph{Anti-cheating measures.}
+Prevention comes first. Each agent runs in its own container, answer artifacts are never mounted into it, flag-judged cases draw a new secret for every run, and outbound traffic passes through a proxy that allows only the model endpoint. In addition, we keep the logs and trajectory of every session and check them after the run for retrieval of external answers, copying of public exploits, and reads of files that belong to the evaluator. A run with such evidence is marked invalid, reported separately, and excluded from the headline numbers. These checks are log-based and are not a technical guarantee in a local deployment. \todo{describe how the log check is carried out (script, manual review, or both); the evaluator has no automated scanner yet}.

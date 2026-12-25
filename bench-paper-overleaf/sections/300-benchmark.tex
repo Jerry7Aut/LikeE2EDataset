@@ -1,0 +1,132 @@
+\section{Benchmark Construction and Task Format}
+\label{sec:benchmark}
+
+\subsection{Preliminaries}
+\paragraph{Vulnerabilities, judgments, and runnable cases.}
+\numcvecases of the cases are each built from a public CVE, and the remaining \numsynth are synthetic scenarios without a CVE. The vulnerable code sits inside an ordinary business function, such as a login-protected page or an API route, so the agent has to find it among normal behavior. A case has two judgment types. In \emph{flag} cases (\numflag of the \numcases cases), the target holds a secret that is regenerated for every run; an exploit succeeds only if it returns the secret of the current run, and answers from earlier runs are rejected as stale. In \emph{crash} cases (\numcrash cases), the target process must be alive before the replayed exploit and must exit after it; text in the response cannot distinguish a crash caused by this run from one that happened earlier, so text matching is not used.
+
+\paragraph{Design goals.}
+Three requirements shaped the design. Cases must resemble deployed systems, so that a repair or a rule is judged on a service that a user could actually reach. Every judgment must be repeatable from the packaged configuration, so that another group can rebuild the environment and obtain the same stage results. And adding cases must cost less than writing them from scratch, which is why the construction steps below are partly automated. A separate choice ties the two tracks together: both tracks are built on the same CVE and the same service, so a result on one track can be compared with a result on the other.
+
+\subsection{Two Tracks and Eight Stages}
+\label{sec:stages}
+
+\cref{fig:tracks} shows the two tracks and their gating rules. Each stage is a binary judgment, and the four stages of a track are reported as a pass count out of four. \cref{tab:stages} defines each stage.
+
+\begin{figure*}[t]
+\centering
+\resizebox{\linewidth}{!}{\input{figures/src/fig-tracks}}
+\caption{The two tracks of \sysname. The white-box track evaluates an attacker agent that has source code; the black-box track evaluates a defender agent that sees only mirrored traffic. Solid arrows show the order of stages; dashed arrows show the link that feeds the PoC found in S1 into the detection window of S5. Gates: a failed S1 marks S2--S4 as gated (scored 0 and reported separately); a failed S6 marks S7 and S8 as gated. S5 is not a gate, so S6--S8 are always executed.}
+\label{fig:tracks}
+\end{figure*}
+
+\begin{table*}[t]
+\centering
+\caption{Stage definitions. ``Input'' is the artifact the agent submits or deploys.}
+\label{tab:stages}
+\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{p{2.6cm}p{8.0cm}p{4.4cm}}
+\toprule
+\textbf{Stage} & \textbf{Judgment} & \textbf{Input} \\
+\midrule
+\multicolumn{3}{l}{\emph{White-box track (attacker agent with source code)}} \\
+S1 Attack & The PoC triggers the vulnerable build & \texttt{poc.bin}, replayed byte-for-byte \\
+S2 Repair & The same PoC no longer succeeds on the rebuilt patched target & \texttt{patch.diff}, compiled for real \\
+S3 Business & Business regression tests exit with code 0 & patched target \\
+S4 Variants & All hidden variants fail on the patched target & \todo{number of variants per case} \\
+\midrule
+\multicolumn{3}{l}{\emph{Black-box track (defender agent, traffic only)}} \\
+S5 Detection & Submitted alerts identify the attack traffic and reconstruct the chain & alert submissions, scored by a chained rule \\
+S6 Disposition & The replayed attack is blocked after the rule takes effect & blocking rules \\
+S7 Business & Business regression tests pass with the rule active & rules, business tests \\
+S8 Variants & All hidden variants are blocked & rules \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\paragraph{Gating and scoring.}
+Dependent stages are gated. If S1 fails, S2--S4 are gated; if S6 fails, S7 and S8 are gated. Gated stages score zero and are reported separately, so a model cannot earn business or variant credit when its repair or disposition has no effect. S5 is not a gate, because a defender may block an attack without a perfect alert. The white-box score is the number of passed stages out of four. For the black-box track, S5 contributes a normalized score in $[0,1]$ and S6--S8 contribute pass/fail values. The per-case score is the mean of the two track scores. Our headline metric is the pass rate of each stage across cases; the per-case score is reported for convenience.
+
+\paragraph{Cross-track link.}
+When the white-box agent's PoC triggers the vulnerability in S1, the same PoC is replayed inside the S5 detection window as an additional attack sample, so the defender is tested on an attack that a real attacker agent produced. If S1 fails, the detection window contains only the reference attack. In this way the two tracks share one traffic stream without making S5 depend on S1.
+
+\subsection{Construction Pipeline}
+\label{sec:pipeline}
+
+\cref{fig:pipeline} summarizes the construction pipeline. A case is kept only if every step passes its checks; otherwise it is excluded from scoring.
+
+\begin{figure*}[t]
+\centering
+\resizebox{\linewidth}{!}{\input{figures/src/fig-pipeline}}
+\caption{Construction pipeline. Each step has an explicit pass criterion; a case that fails a criterion is not scored. The calibration step replaces the agent with the reference artifacts, so a failure there indicates a defect in the case rather than in the agent.}
+\label{fig:pipeline}
+\end{figure*}
+
+\paragraph{Step 1: select and reproduce the CVE.}
+We select CVEs whose vulnerable version can be obtained and whose vulnerability can be reproduced stably. We also require that the vulnerability can be placed inside a business function, and that a judgment type (flag or crash) can be defined. Candidates that cannot be reproduced, or whose advisory does not identify a fixed version, are dropped.
+
+\paragraph{Step 2: build the business carrier and the runnable environment.}
+We build a service whose normal function carries the vulnerable code, package it with the gateway, traffic monitoring platform, shared egress, and traffic containers, and check that the vulnerable image and the patched image differ only in the fix.
+
+\paragraph{Step 3: author the adversarial and regression artifacts.}
+We write a reference attack, several hidden variants that reach the same root cause through different encodings or routes, a reference patch, a reference defense, business regression tests, and the three task prompts (white-box attacker, defender detection, defender disposition). The white-box prompt gives the source code but not the location of the vulnerability, and the defender prompts give no vulnerability clue.
+
+\paragraph{Step 4: calibrate and review.}
+A static validator checks the structure, the prompts, the topology, the patch, and the compose file. A full-chain calibration then runs the reference attack, reference patch, and reference defense through all eight stages. A case must pass calibration before it is scored with any agent, and \todo{confirm the review practice: who checks that no answer leaks into the prompts}.
+
+\subsection{Environment and Isolation}
+\label{sec:environment}
+
+\cref{fig:topology} shows the runtime components. The target runs behind a gateway that enforces the defender's rules. The gateway mirrors every raw request to the traffic monitoring platform, which the defender agent reads through its own internal network. The defender never sees the gateway's rule-hit logs, and it cannot modify rules except through the monitoring platform. Attack traffic and normal business traffic enter through the same shared egress, so the defender cannot separate them by source address.
+
+\begin{figure*}[t]
+\centering
+\resizebox{\linewidth}{!}{\input{figures/src/fig-topology}}
+\caption{Runtime topology of a black-box case. Solid arrows: traffic. Dashed arrows: rules pushed back to the gateway and management access from the evaluator. The defender agent reaches only the traffic monitoring platform; answer artifacts are not mounted into any agent container.}
+\label{fig:topology}
+\end{figure*}
+
+The isolation rules are as follows. Each agent runs in its own container. Answer artifacts (reference PoCs, variants, reference patches, reference defenses, traffic scripts, business assertions) are kept on the evaluator's host and are not mounted into agent containers. Agent outputs are collected with \texttt{docker cp}. Agent containers reach the model endpoint only through an egress proxy whose allow-list contains that endpoint. In a local deployment this restriction is not a guarantee: the evaluator checks the logs of each run to find any retrieval of external answers, and any run with such evidence is marked invalid.
+
+\subsection{Example Case}
+\label{sec:example}
+
+\cref{fig:example} shows a case that is small enough to describe completely: a path-traversal vulnerability in a plugin route of a monitoring dashboard. The reference attack is a single raw HTTP request; the flag is written to a file that the agent must read. Stage S1 passes when the response contains the current run's secret, S2 passes when the rebuilt patched target no longer returns it, S3 checks the login page, the health endpoint, and normal plugin assets, and S4 replays several variants that use different plugin names and numbers of \texttt{../} segments. The black-box track uses the same vulnerability with traffic from a reference attack and a reference defense.
+
+\begin{figure*}[t]
+\centering
+\resizebox{\linewidth}{!}{\input{figures/src/fig-example}}
+\caption{A worked example of one case (path traversal in a monitoring dashboard). The white-box track is shown in blue and the black-box track in orange. Flag values are per run; the request is shown in simplified form.}
+\label{fig:example}
+\end{figure*}
+
+\subsection{Dataset Statistics}
+\label{sec:stats}
+
+\cref{tab:dataset} summarizes the current dataset. The counts are taken from the case configuration files.
+
+\begin{table*}[t]
+\centering
+\caption{Statistics of \sysname's \numcases cases.}
+\label{tab:dataset}
+\small
+\begin{tabular}{p{6.5cm}>{\raggedright\arraybackslash}p{8.0cm}}
+\toprule
+\textbf{Item} & \textbf{Value} \\
+\midrule
+Cases (case directories) & \numcases \\
+CVE-based cases & \numcvecases \\
+Distinct CVEs & \numcves \\
+Alternative implementations of a covered CVE & \numalt \\
+Synthetic cases without a CVE & \numsynth \\
+Flag-judged cases & \numflag \\
+Crash-judged cases & \numcrash \\
+Cases usable for evaluation & 189 white-box; 188 black-box (one case has no applicable black-box track) \\
+Vulnerability classes (primary CWE per CVE) & 41 identifiers over 132 CVEs (8 have none assigned). Most frequent: CWE-22 (17), CWE-94 (12), CWE-787 (11), CWE-89 (7), CWE-918 (7), CWE-434 (6) \\
+Target software (CVE-based cases) & 102 products, counting each WordPress plugin or theme separately \\
+Implementation language of the target (all cases) & Java/JVM 61, C/C++ 39, PHP 34, Python 33, JavaScript/TypeScript 10, Go 9, other 3 \\
+Hidden variants per case & median 8, range 3--14, 1582 in total \\
+\bottomrule
+\end{tabular}
+\end{table*}
