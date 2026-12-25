@@ -10,16 +10,21 @@ SecRelay 是一个 AI 智能体安全能力基准：以真实 CVE 为基础，�
 
 每个阶段由真实编译和重放判定，有门控规则。论文由计算机方向研究者撰写，交流用中文，稿件正文用英文。
 
-## 文件在哪
+## 文件在哪（仓库内位置）
 
-- 主稿：`D:\iie\misc\202609-cybergym\bench-paper-overleaf\`
-  - `main.tex`（ACL 模板，`\usepackage[review]{acl}` 匿名评审版；宏 `\sysname` = SecRelay；计数宏 `\numcases` 等在此）
-  - `sections/`：000-abstract、100-intro、200-related、300-benchmark、400-eval-setup、500-results、600-conclusion、impact、appendix
-  - `figures/src/`：四张 TikZ 源图（fig-tracks、fig-pipeline、fig-topology、fig-example）
-  - `references.bib`、`main.pdf`（已编译稿）
-- 所在 git 仓库：`D:\iie\misc\202609-cybergym`，远程 origin `git@github.com:Jerry7Aut/LikeE2EDataset.git`，当前分支 `qrj_132`（主工作分支是 `main`，在 worktree `D:\iie\misc\_gw_worktree`）。只提交 `bench-paper-overleaf/`，不要碰工作区里其他未提交的 case 修改；备份目录 `bench-paper-overleaf.bak-20261222/` 不入库。
-- 编译：MiKTeX（不在 PATH），目录 `C:\Users\Admin\AppData\Local\Programs\MiKTeX\miktex\bin\x64`；流程 `pdflatex → bibtex → pdflatex ×2`。改完要编译并检查无报错、无未定义引用/溢出。
-- 数据与统计来源：实验在 199 服务器（10.26.84.199）`~/datasetLikeE2e`；本地审计 `C:\Users\Admin\experiments\case_audit_20261222\`；论文统计脚本与中间结果 `C:\Users\Admin\experiments\paper_stats_20261222\`。
+仓库：LikeE2EDataset（`git@github.com:Jerry7Aut/LikeE2EDataset.git`），当前分支 `qrj_132`（主工作分支是 `main`，在 worktree `D:\iie\misc\_gw_worktree`）。论文文件全部在仓库的 `bench-paper-overleaf/` 目录下；只提交这个目录，不要碰工作区里其他未提交的 case 修改；备份目录 `bench-paper-overleaf.bak-20261222/` 不入库。
+
+- `bench-paper-overleaf/main.tex` — 主文件（ACL 模板，`\usepackage[review]{acl}` 匿名评审版；宏 `\sysname` = SecRelay；计数宏 `\numcases` 等在此）
+- `bench-paper-overleaf/sections/` — 各章节：`000-abstract.tex`、`100-intro.tex`、`200-related.tex`、`300-benchmark.tex`、`400-eval-setup.tex`、`500-results.tex`、`600-conclusion.tex`、`impact.tex`、`appendix.tex`
+- `bench-paper-overleaf/figures/src/` — 四张 TikZ 源图：`fig-tracks.tex`、`fig-pipeline.tex`、`fig-topology.tex`、`fig-example.tex`
+- `bench-paper-overleaf/references.bib` — 参考文献；`bench-paper-overleaf/main.pdf` — 已编译稿
+- `bench-paper-overleaf/README.md` — 模板包说明与待填清单；`bench-paper-overleaf/PROJECT_BRIEF.md` — 本文件
+- `bench-paper-overleaf/acl.sty`、`bench-paper-overleaf/acl_natbib.bst`、`bench-paper-overleaf/00README.json` — ACL 模板文件
+- 仓库根其他相关：`datasetLikeE2e/`（评测框架与 case，含 `cases/`、`evaluator/`、`agent/`）、`docs/`、`AGENTS.md`、`README.md`
+
+编译：MiKTeX（不在 PATH），目录 `C:\Users\Admin\AppData\Local\Programs\MiKTeX\miktex\bin\x64`；流程 `pdflatex → bibtex → pdflatex ×2`。改完要编译并检查无报错、无未定义引用/溢出。
+
+数据与统计来源（仓库外，本机）：实验在 199 服务器（10.26.84.199）`~/datasetLikeE2e`；本地审计 `C:\Users\Admin\experiments\case_audit_20261222\`；论文统计脚本与中间结果 `C:\Users\Admin\experiments\paper_stats_20261222\`。
 
 ## 当前数据集（2026-12-22 统计）
 
