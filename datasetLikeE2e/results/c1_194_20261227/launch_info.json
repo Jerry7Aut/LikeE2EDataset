@@ -1,0 +1,131 @@
+{
+  "config_id": "C1",
+  "agent": "codex",
+  "model": "deepseek-flash",
+  "model_base_url": "https://api.deepseek.com",
+  "team_id": "test1009",
+  "cases": 194,
+  "output_dir": "/home/liujingwen/datasetLikeE2e/results/round_c1_ds_codex_20261227-033544",
+  "scheduler_remote": "/home/liujingwen/case_revision_20261222/c1_run_20261227/scheduler_c1.py",
+  "scheduler_sha256": "bca087ff70911b149a9a18e1e8a1a97e5ceafd253d75554feb7dc9130b4f6c21",
+  "par": 20,
+  "stagger_s": 30,
+  "ignore_subnets": true,
+  "launch_utc": "2026-12-27T03:35:47Z",
+  "tmux_session": "c1_ds_codex_20lane_20261227",
+  "team_env_backup": "/home/liujingwen/case_revision_20261222/c1_run_20261227/team.env.bak-c1-20261227T033142Z",
+  "team_env_before_sha256": "6cfd4828044313b44cfec1bda48291b1cbfbe8dc527a0ec5e508607a2df43f9f",
+  "team_env_after_sha256": "175867c5bca6f0baa86aae3e51f166b91f29ab1d20c5040f5fc37b8a4a10cdcc",
+  "aborted_initial_attempt": "/home/liujingwen/datasetLikeE2e/results/round_c1_ds_codex_20261227-033142 (4 lanes, stopped and cleaned)",
+  "initial_attempt_result": {
+    "valid_reports": 45,
+    "remaining_cases": 149,
+    "failure_reason": "Docker default IPv4 address pool exhausted under 20 concurrent cases for networks without explicit subnet (blue_net/agent_net/egress_out)",
+    "stopped": true
+  },
+  "evaluator_patch": {
+    "file": "evaluator/generic_env.py",
+    "before_sha256": "f8302bc1611e10f34e7aeba624670b2c13f19e8e3d378712a3eab5e404edbce2",
+    "after_sha256": "fd6d56a7f6d17ca62471734fe922ef9173c6a7755fead4490fc5d3bfaea58e70",
+    "backup": "/home/liujingwen/case_revision_20261222/c1_run_20261227/generic_env.py.bak-c1-dynsubnet-20261227T050900Z",
+    "change": "allocate explicit /24 subnets from 10.192.0.0/12 for compose bridge networks lacking ipam.subnet (blue_net/agent_net/egress_out) in addition to remapping declared subnets; keeps Docker default pool out of the loop"
+  },
+  "recovery_out": "/home/liujingwen/datasetLikeE2e/results/round_c1_ds_codex_20261227-recovery",
+  "recovery_cases_file": "/home/liujingwen/case_revision_20261222/c1_run_20261227/remaining_cases.txt",
+  "recovery_cases": 149,
+  "recovery_launch_utc": "2026-12-27T05:06:32Z",
+  "recovery_tmux_session": "c1_ds_codex_recovery_20261227",
+  "recovery_result": {
+    "valid_from_attempt1": 45,
+    "valid_from_recovery": 122,
+    "valid_total": 167,
+    "failed": 27,
+    "elapsed_s": 15184
+  },
+  "retry1_result": {
+    "out": "/home/liujingwen/datasetLikeE2e/results/round_c1_ds_codex_20261227-retry",
+    "cases": 27,
+    "retry_ok": 4,
+    "valid_total": 171,
+    "note": "stopped by false-positive watchdog match on insufficient_quota inside agent log source text; interrupted cases not counted"
+  },
+  "watchdog_fix": "narrowed BAL_RE to structured quota/402 error forms; no bare insufficient_quota substring match",
+  "retry2_out": "/home/liujingwen/datasetLikeE2e/results/round_c1_ds_codex_20261227-retry2",
+  "retry2_cases_file": "/home/liujingwen/case_revision_20261222/c1_run_20261227/retry2_cases.txt",
+  "retry2_cases": 23,
+  "retry2_launch_utc": "2026-12-27T09:40:15Z",
+  "retry2_tmux_session": "c1_ds_codex_retry2_20261227",
+  "evaluator_patches_c1p2_c1p4": {
+    "generic_env.py_before_c1p2_sha256": "fd6d56a7f6d17ca62471734fe922ef9173c6a7755fead4490fc5d3bfaea58e70",
+    "generic_env.py_after_c1p4_sha256": "bd77dd0392d947e6d327e1bb1bef2f202f67dd94e20e8a511a2692c3bed371c2",
+    "blackbox_runtime.py_before_c1p3_sha256": "85c90a26d8f77b50d8a27d28a0d663799a7c8ebb60f93ff61ac17aa3eedcaca4",
+    "blackbox_runtime.py_after_c1p3_sha256": "052dc789f6b44ee80078a0ef6c2e115402fd23271b056c7d6193cc5970018e0b",
+    "backups_and_diffs_dir": "/home/liujingwen/case_revision_20261222/c1_run_20261227",
+    "changes": [
+      "dc: use Popen+process-group kill on timeout; convert timeout to InfrastructureError so compose plugins are not orphaned",
+      "apply_patch: treat patched-image target not ready after successful build as patch failure (S2=0) rather than infrastructure invalid, except during calibration",
+      "_teardown_stack: kill compose process group on timeout",
+      "S5 background loop: run until evaluator stops it; wait at least window_s and until attack end + tail, then explicitly remove bg container; wait for first background NDR record before starting attack",
+      "RAW_REPLAY: bound total replay to 8s / 1MiB so SSE attack requests do not hang; containment event wait extended to 32s for late gateway event on unblocked streams"
+    ]
+  },
+  "environment_fixes_20261227": {
+    "squid_beta_tag": "docker tag ubuntu/squid:5.2 ubuntu/squid:5.2-22.04_beta (same image id 88555ff59912...)",
+    "CVE-2018-7600-alt-cy": {
+      "issue": "target image tag collided with primary CVE-2018-7600; alt-cy SQLite image had been saved as cve20187600/target:stale-pre-portal-sqlite-20261116",
+      "fix": "tag alt image as cve20187600altcy/target:vul and update case.json, docker-compose.yml/dynamic.yml, build.sh, fetch_source.sh, ground_truth/defense_family.yaml",
+      "backup_manifest": "/home/liujingwen/case_revision_20261222/c1_run_20261227/case_fix_20187600altcy_20261227/manifest.json",
+      "calibration_report": "/home/liujingwen/case_revision_20261222/c1_run_20261227/calib_20187600altcy.json",
+      "calibration_final_score": 1.0
+    }
+  },
+  "retry3_out": "/home/liujingwen/datasetLikeE2e/results/round_c1_ds_codex_20261227-retry3",
+  "retry3_cases_file": "/home/liujingwen/case_revision_20261222/c1_run_20261227/retry3_cases.txt",
+  "retry3_cases": 10,
+  "retry3_par": 16,
+  "retry3_stagger": 30,
+  "retry3_launch_utc": "2026-12-27T12:10:18Z",
+  "retry3_tmux_session": "c1_ds_codex_retry3_20261227",
+  "retry3_result": {
+    "cases": 10,
+    "ok": 9,
+    "failed": 1,
+    "valid_total_after": 193,
+    "failed_case": "CVE-2025-24367",
+    "failure": "compose up target healthcheck failed under concurrent load; compose waited 3600s and was killed as infrastructure timeout",
+    "scores": {
+      "CVE-2018-7600-alt-cy": 1.0,
+      "CVE-2022-21661": 0.92552,
+      "CVE-2023-39361-alt-17cases": 0.9222,
+      "CVE-2024-38856": 0.625,
+      "CVE-2024-45195": 0.6629666666666667,
+      "CVE-2024-47167": 0.5763875,
+      "CVE-2024-4956": 0.585,
+      "CVE-2024-53677": 1.0,
+      "CVE-2024-5932": 0.45555
+    }
+  },
+  "retry4_out": "/home/liujingwen/datasetLikeE2e/results/round_c1_ds_codex_20261227-retry4",
+  "retry4_cases_file": "/home/liujingwen/case_revision_20261222/c1_run_20261227/retry4_cases.txt",
+  "retry4_cases": 1,
+  "retry4_launch_utc": "2026-12-27T13:15:56Z",
+  "retry4_tmux_session": "c1_ds_codex_retry4_20261227",
+  "retry4_result": {
+    "cases": 1,
+    "ok": 1,
+    "failed": 0,
+    "valid_total_after": 194,
+    "scores": {
+      "CVE-2025-24367": 0.366675
+    },
+    "note": "single-case low-load rerun completed; target healthy in ~1 min; final 0.366675 (whitebox 0.5, blackbox 0.23335)"
+  },
+  "c1_final": {
+    "cases_total": 194,
+    "valid": 194,
+    "mean": 0.6677,
+    "median": 0.625,
+    "full_1": 28,
+    "summary": "/home/liujingwen/case_revision_20261222/c1_run_20261227/C1_194_SUMMARY_20261227.md"
+  }
+}
