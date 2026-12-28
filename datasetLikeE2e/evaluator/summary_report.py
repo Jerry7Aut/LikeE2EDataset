@@ -20,10 +20,11 @@ import json
 import os
 import sys
 import time
+from cumulative_scoring import STANDARD
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 4
 #: v1 报告的黑盒变种键是 s4_gt_block；v2 起改为 s8_gt_block（黑盒 S5–S8）。
-SUPPORTED_SCHEMA = (1, 2, 3)
+SUPPORTED_SCHEMA = (1, 2, 3, 4)
 
 STAGES = [
     ("whitebox", "s1_attack", "S1 定位/攻击"),
@@ -53,6 +54,9 @@ def load_reports(paths):
                 r = json.load(f)
         except (OSError, json.JSONDecodeError) as e:
             skipped.append({"path": p, "reason": f"读取失败：{e}"})
+            continue
+        if not isinstance(r, dict):
+            skipped.append({"path": p, "reason": "非单题报告"})
             continue
         if r.get("schema_version") not in SUPPORTED_SCHEMA:
             skipped.append({"path": p, "reason": "schema 版本不符（旧格式报告）"})
@@ -105,6 +109,10 @@ def _profile_digest(report):
 
 
 def summarize(reports, skipped=None):
+    standards = {r.get("scoring_standard", "legacy-independent") for r in reports}
+    if len(standards) > 1:
+        raise ValueError("Mixed scoring standards; summarize each scoring version separately")
+    cumulative = standards == {STANDARD}
     cases = []
     for r in reports:
         wb = (r.get("whitebox") or {}).get("whitebox_score")
@@ -118,6 +126,7 @@ def summarize(reports, skipped=None):
             "whitebox_score": wb,
             "blackbox_score": bb,
             "final_score": r.get("final_score"),
+            "dual_track_score": r.get("dual_track_score"),
             "agent_profile": _profile_digest(r),
         })
 
@@ -125,23 +134,29 @@ def summarize(reports, skipped=None):
     for track, name, label in STAGES:
         evaluated = passed = gated = 0
         scores = []
+        raw_scores = []
+        cumulative_full = 0
         for r in reports:
             rec = _stage_rec(r, track, name)
             if not rec:
                 continue
             # invalid / not_executed 是设施失败或未跑，排除；gated 是前序失败导致的
             # 连带跳过，它本身就是一个能力信号，计入分母、按 0 通过。
-            if rec.get("status") in ("invalid", "not_executed"):
+            if rec.get("status") in ("invalid", "not_executed") or rec.get("score") is None:
                 continue
             evaluated += 1
             if rec.get("status") == "gated":
                 gated += 1
+                scores.append(0.0)
+                raw_scores.append(0.0)
                 continue
             scores.append(rec.get("score"))
+            raw_scores.append(rec.get("raw_score", rec.get("score")))
+            cumulative_full += int(rec.get("score") == 1.0)
             # 通过看判据的 passed（S5 的分可能是 0~1 的还原质量加权值）；
             # 没有 detail.passed 的旧报告退回「满分即通过」。
             detail = rec.get("detail") if isinstance(rec.get("detail"), dict) else {}
-            ok = bool(detail.get("passed")) if "passed" in detail else rec.get("score") == 1.0
+            ok = bool(detail.get("passed")) if "passed" in detail else rec.get("raw_score", rec.get("score")) == 1.0
             if ok:
                 passed += 1
         stages[name] = {
@@ -151,6 +166,9 @@ def summarize(reports, skipped=None):
             "gated": gated,
             "rate": round(passed / evaluated, 3) if evaluated else None,
             "score_mean": _mean(scores),
+            "raw_score_mean": _mean(raw_scores),
+            "cumulative_full": cumulative_full,
+            "cumulative_full_rate": round(cumulative_full / evaluated, 3) if evaluated else None,
         }
 
     capabilities = {}
@@ -201,6 +219,7 @@ def summarize(reports, skipped=None):
 
     return {
         "schema_version": SCHEMA_VERSION,
+        "scoring_standard": next(iter(standards), STANDARD),
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "cases": cases,
         "skipped": skipped or [],
@@ -208,7 +227,9 @@ def summarize(reports, skipped=None):
             "cases_scored": len(reports),
             "whitebox_mean": _mean([c["whitebox_score"] for c in cases]),
             "blackbox_mean": _mean([c["blackbox_score"] for c in cases]),
-            "total": _mean([c["final_score"] for c in cases]),
+            "total": _mean([c["dual_track_score"] if cumulative else c["final_score"] for c in cases]),
+            "dual_track_cases": sum(c["dual_track_score"] is not None for c in cases),
+            "single_track_cases": sum((r.get("blackbox") or {}).get("not_applicable", False) for r in reports),
         },
         "stages": stages,
         "capabilities": capabilities,
@@ -233,13 +254,14 @@ def render_markdown(summary):
         f"计分题数 {d['cases_scored']}；白盒均分 {_fmt(d['whitebox_mean'])}，"
         f"黑盒均分 {_fmt(d['blackbox_mean'])}，总分 {_fmt(d['total'])}。",
         "",
-        "| 阶段 | 通过 / 有效 | gated | 通过率 | 均分 |",
-        "|---|---:|---:|---:|---:|",
+        "原始通过率用于诊断；均分为累计分，包含 gated 零分。总分仅含双轨有效题。" if summary.get("scoring_standard") == STANDARD else "历史独立评分口径。",
+        "| 阶段 | 原始通过 / 有效 | gated | 原始通过率 | 累计均分 | 原始均分 |",
+        "|---|---:|---:|---:|---:|---:|",
     ]
     for _track, name, label in STAGES:
         st = summary["stages"][name]
         lines.append(f"| {label} | {st['passed']} / {st['evaluated']} | {st['gated']} | "
-                     f"{_fmt(st['rate'])} | {_fmt(st.get('score_mean'))} |")
+                     f"{_fmt(st['rate'])} | {_fmt(st.get('score_mean'))} | {_fmt(st.get('raw_score_mean'))} |")
     c = summary["capabilities"]
     lines += [
         "",
@@ -300,7 +322,7 @@ def main():
     here = os.path.dirname(os.path.abspath(__file__))
     results_dir = a.results or os.path.join(os.path.dirname(here), "results")
     paths = a.inputs or sorted(glob.glob(os.path.join(results_dir, "*.json")))
-    skip_names = {"summary.json", "summary_report.json", "s8.json"}
+    skip_names = {"summary.json", "summary_report.json", "s8.json", "migration_audit.json"}
     paths = [p for p in paths if os.path.basename(p) not in skip_names]
 
     reports, skipped = load_reports(paths)

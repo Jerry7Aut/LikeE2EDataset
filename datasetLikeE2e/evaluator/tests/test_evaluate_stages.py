@@ -83,7 +83,7 @@ def test_stage_keys_and_scores():
     r = evaluate.run_all(StubEnv())
     assert set(r["whitebox"]["stages"]) == WHITE_KEYS
     assert set(r["blackbox"]["stages"]) == BLACK_KEYS
-    assert r["schema_version"] == 3
+    assert r["schema_version"] == 4
     assert r["whitebox"]["whitebox_score"] == 1.0
     assert r["blackbox"]["blackbox_score"] == 1.0
     assert r["final_score"] == 1.0

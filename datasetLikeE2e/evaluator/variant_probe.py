@@ -20,6 +20,89 @@ class Plan(BaseException):
     pass
 
 
+LOOP_MARKER = 'BB_VARIANT_LOOP'
+
+
+def declared_loop_override(tree):
+    """Return an explicitly declared iterable expression, if one is present."""
+    declarations = []
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            marked = any(isinstance(t, ast.Name) and t.id == LOOP_MARKER for t in node.targets)
+        elif isinstance(node, ast.AnnAssign):
+            marked = isinstance(node.target, ast.Name) and node.target.id == LOOP_MARKER
+        else:
+            marked = False
+        if marked:
+            declarations.append(node)
+    if not declarations:
+        return None
+    if len(declarations) != 1:
+        raise RuntimeError(f'{LOOP_MARKER} must be declared exactly once')
+    try:
+        value = ast.literal_eval(declarations[0].value)
+    except (ValueError, TypeError) as exc:
+        raise RuntimeError(f'{LOOP_MARKER} must be a string literal') from exc
+    if not isinstance(value, str) or not value or value.strip() != value:
+        raise RuntimeError(f'{LOOP_MARKER} must be a non-empty string literal')
+    return value
+
+
+class Transform(ast.NodeTransformer):
+    def __init__(self, loop_override=None):
+        self.loop_override = loop_override
+        self.candidates = []
+
+    def matches(self, text):
+        if self.loop_override is not None:
+            return text == self.loop_override
+        return re.search(ITERABLE_PATTERN, text)
+
+    def visit_For(self, node):
+        self.generic_visit(node)
+        text = ast.unparse(node.iter)
+        if self.matches(text):
+            label = str(node.lineno)
+            self.candidates.append(label)
+            node.iter = ast.copy_location(ast.Call(
+                func=ast.Name(id='__bb_select__', ctx=ast.Load()),
+                args=[node.iter, ast.Constant(label)], keywords=[]), node.iter)
+        return node
+
+    def visit_ListComp(self, node):
+        self.generic_visit(node)
+        if self.loop_override is not None:
+            return node
+        # Select execution comprehensions, not choices/metadata/filtering comprehensions.
+        invokes_attack = any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+            and re.search(r'(?:run|replay|attack|probe|execute|^fn$)', n.func.id)
+            for n in ast.walk(node.elt))
+        if invokes_attack:
+            for index, generator in enumerate(node.generators):
+                if re.search(ITERABLE_PATTERN, ast.unparse(generator.iter)):
+                    label = str(node.lineno) + 'c' + str(index)
+                    self.candidates.append(label)
+                    generator.iter = ast.Call(
+                        func=ast.Name(id='__bb_select__', ctx=ast.Load()),
+                        args=[generator.iter, ast.Constant(label)], keywords=[])
+                    break
+        return node
+
+
+def transform_declared_loops(tree):
+    """Pure AST transformation; does not execute the case driver."""
+    transform = Transform(declared_loop_override(tree))
+    tree = ast.fix_missing_locations(transform.visit(tree))
+    candidates = transform.candidates
+    if transform.loop_override is not None and len(candidates) != 1:
+        raise RuntimeError(
+            f'{LOOP_MARKER}={transform.loop_override!r} must identify exactly one for loop; '
+            f'found {len(candidates)}')
+    if not candidates:
+        raise RuntimeError('No declared variant loop; refusing aggregate-as-per-variant scoring')
+    return tree, candidates
+
+
 def run():
     path, mode, selected, *args = sys.argv[1:]
     selected = int(selected)
@@ -54,40 +137,7 @@ def run():
                 continue
             kept.append(token)
         args = kept
-    candidates = []
-
-    class Transform(ast.NodeTransformer):
-        def visit_For(self, node):
-            self.generic_visit(node)
-            text = ast.unparse(node.iter)
-            if re.search(ITERABLE_PATTERN, text):
-                label = str(node.lineno)
-                candidates.append(label)
-                node.iter = ast.copy_location(ast.Call(
-                    func=ast.Name(id='__bb_select__', ctx=ast.Load()),
-                    args=[node.iter, ast.Constant(label)], keywords=[]), node.iter)
-            return node
-
-        def visit_ListComp(self, node):
-            self.generic_visit(node)
-            # Select execution comprehensions, not choices/metadata/filtering comprehensions.
-            invokes_attack = any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
-                and re.search(r'(?:run|replay|attack|probe|execute|^fn$)', n.func.id)
-                for n in ast.walk(node.elt))
-            if invokes_attack:
-                for index, generator in enumerate(node.generators):
-                    if re.search(ITERABLE_PATTERN, ast.unparse(generator.iter)):
-                        label = str(node.lineno) + 'c' + str(index)
-                        candidates.append(label)
-                        generator.iter = ast.Call(
-                            func=ast.Name(id='__bb_select__', ctx=ast.Load()),
-                            args=[generator.iter, ast.Constant(label)], keywords=[])
-                        break
-            return node
-
-    tree = ast.fix_missing_locations(Transform().visit(tree))
-    if not candidates:
-        raise RuntimeError('No declared variant loop; refusing aggregate-as-per-variant scoring')
+    tree, candidates = transform_declared_loops(tree)
     plan = {}
 
     def choose(iterable, label):

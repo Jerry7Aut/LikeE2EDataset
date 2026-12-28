@@ -45,7 +45,7 @@ class StageTests(unittest.TestCase):
         env = Env(score=0)
         out = evaluate.run_blackbox(env)
         self.assertEqual(out['stages']['s5_detect']['score'], 0)
-        self.assertEqual(out['stages']['s6_contain']['score'], 1.0)
+        self.assertEqual(out['stages']['s6_contain']['raw_score'], 1.0)
         self.assertIn('variants', env.calls)
 
     def test_missing_attack_gates_without_starting_s6(self):
@@ -59,20 +59,20 @@ class StageTests(unittest.TestCase):
         env = Env(terminal=False)
         env.containment_result = lambda: containment_result([{'blocked': True}, {'blocked': False}])
         out = evaluate.run_blackbox(env)
-        self.assertAlmostEqual(out['stages']['s6_contain']['score'], .5)
+        self.assertAlmostEqual(out['stages']['s6_contain']['raw_score'], .5)
         self.assertNotIn('business', env.calls)
 
     def test_partial_business_preserves_s6_and_gates_s8(self):
         env = Env(business=(True, False, True))
         out = evaluate.run_blackbox(env)
-        self.assertAlmostEqual(out['stages']['s7_business']['score'], 2/3)
-        self.assertEqual(out['stages']['s6_contain']['score'], 1.0)
+        self.assertAlmostEqual(out['stages']['s7_business']['raw_score'], 2/3)
+        self.assertEqual(out['stages']['s6_contain']['raw_score'], 1.0)
         self.assertEqual(out['stages']['s8_gt_block']['status'], 'gated')
         self.assertNotIn('variants', env.calls)
 
     def test_partial_variants_receive_ratio(self):
         out = evaluate.run_blackbox(Env())
-        self.assertEqual(out['stages']['s8_gt_block']['score'], .5)
+        self.assertEqual(out['stages']['s8_gt_block']['raw_score'], .5)
 
     def test_infrastructure_error_never_counts_as_blocked(self):
         env = Env()

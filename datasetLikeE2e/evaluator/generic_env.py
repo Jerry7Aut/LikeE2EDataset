@@ -15,12 +15,14 @@ agent_task.json + case.env，不再写任何 Python。
   python evaluator/generic_env.py --case-dir <case> --calibrate
 """
 import argparse
+from cumulative_scoring import cumulative_report, finalize_report
 import ipaddress
 import json
 import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -135,6 +137,64 @@ def _allocate_subnets(orig_nets):
             raise InfrastructureError(
                 f"动态子网耗尽：{orig} 在 {DYN_SUBNET_POOL} 内找不到空闲网段")
     return mapping
+
+
+def _allocate_extra_subnets(count, prefixlen=24, avoid=()):
+    """为未声明子网的 compose 网络从动态池分配网段，避免耗尽 Docker 默认地址池。"""
+    if count <= 0:
+        return []
+    occ = _occupied_networks()
+    occ.extend(avoid)
+    picked = []
+    for cand in DYN_SUBNET_POOL.subnets(new_prefix=prefixlen):
+        if any(cand.overlaps(o) for o in occ):
+            continue
+        picked.append(cand)
+        occ.append(cand)
+        if len(picked) == count:
+            return picked
+    raise InfrastructureError(
+        f"动态子网耗尽：{count} 个未配置网段的网络在 {DYN_SUBNET_POOL} 内找不到空闲网段")
+
+
+def _find_auto_network_blocks(text):
+    """定位顶层 networks 下未配置 subnet 的多行 bridge 网络块，返回 [(name, insert_idx)]。"""
+    lines = text.splitlines(True)
+    try:
+        start = next(i for i, l in enumerate(lines)
+                     if re.match(r"^networks:\s*(#.*)?$", l.rstrip("\n")))
+    except StopIteration:
+        return []
+    out = []
+    i = start + 1
+    while i < len(lines):
+        line = lines[i]
+        if line.strip() == "" or line.lstrip().startswith("#"):
+            i += 1
+            continue
+        if not line.startswith(" "):
+            break
+        m = re.match(r"^  ([A-Za-z0-9_.-]+):\s*(.*)$", line.rstrip("\n"))
+        if not m:
+            i += 1
+            continue
+        name = m.group(1)
+        j = i + 1
+        while j < len(lines):
+            nxt = lines[j]
+            if nxt.startswith("    ") or nxt.strip() == "" or nxt.lstrip().startswith("#"):
+                j += 1
+                continue
+            break
+        block = "".join(lines[i:j])
+        if (m.group(2).strip() == "" and "subnet:" not in block
+                and "external:" not in block and "driver: host" not in block):
+            insert_at = j
+            while insert_at > i + 1 and lines[insert_at - 1].strip() == "":
+                insert_at -= 1
+            out.append((name, insert_at))
+        i = j
+    return out
 
 
 def _remap_ipv4_literals(text, mapping):
@@ -320,17 +380,42 @@ class ConfigEnvironment(Environment):
             net = ipaddress.ip_network(m.group(1), strict=False)
             if net not in declared:
                 declared.append(net)
-        if not declared:
+        auto_blocks = _find_auto_network_blocks(text)
+        if not declared and not auto_blocks:
             return
-        mapping = _allocate_subnets(declared)
+        mapping = _allocate_subnets(declared) if declared else {}
+        extra = _allocate_extra_subnets(len(auto_blocks), 24,
+                                        avoid=list(mapping.values()))
+        remapped = _remap_ipv4_literals(text, mapping) if mapping else text
+        auto_blocks = _find_auto_network_blocks(remapped)
+        insertions = {}
+        auto_map = {}
+        for (name, idx), cand in zip(auto_blocks, extra):
+            auto_map[name] = str(cand)
+            block = (
+                "    ipam:\n"
+                "      config:\n"
+                f"        - subnet: {cand}\n"
+            )
+            insertions.setdefault(idx, []).append(block)
+        lines = remapped.splitlines(True)
+        out_lines = []
+        for idx, line in enumerate(lines):
+            if idx in insertions:
+                out_lines.extend(insertions[idx])
+            out_lines.append(line)
+        if len(lines) in insertions:
+            out_lines.extend(insertions[len(lines)])
         self.subnet_map = {str(o): str(n) for o, n in mapping.items()}
+        for name, cidr in auto_map.items():
+            self.subnet_map["auto:" + name] = cidr
         dyn_compose = os.path.join(os.path.dirname(src), "docker-compose.dynamic.yml")
         with open(dyn_compose, "w", encoding="utf-8") as fh:
-            fh.write(_remap_ipv4_literals(text, mapping))
+            fh.write("".join(out_lines))
         self.compose_file = dyn_compose
 
         # NO_PROXY 里的原网段对新网段不生效：把新网段追加进去，agent 直连内网目标。
-        new_cidrs = [str(n) for n in mapping.values()]
+        new_cidrs = [str(n) for n in mapping.values()] + [str(c) for c in extra]
         lines, seen = [], False
         with open(self.case_env, encoding="utf-8") as fh:
             for line in fh:
@@ -357,9 +442,33 @@ class ConfigEnvironment(Environment):
         tag = image or self.image
         if tag and self.target_image_env:
             env[self.target_image_env] = tag
-        r = subprocess.run(["docker", "compose", "-f", self.compose_file] + args,
-                           cwd=self.case_dir, capture_output=True, encoding="utf-8",
-                           errors="replace", timeout=timeout, env=env, input=input)
+        cmd = ["docker", "compose", "-f", self.compose_file] + args
+        p = subprocess.Popen(
+            cmd, cwd=self.case_dir,
+            stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            encoding="utf-8", errors="replace", env=env, start_new_session=True)
+        try:
+            stdout, stderr = p.communicate(input=input, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            # subprocess.run 超时只杀直接子进程，docker compose 插件孙进程会留成
+            # 孤儿并继续持有项目网络/容器；整组杀掉后再报设施超时。
+            try:
+                os.killpg(os.getpgid(p.pid), signal.SIGKILL)
+            except Exception:  # noqa: BLE001
+                try:
+                    p.kill()
+                except Exception:  # noqa: BLE001
+                    pass
+            try:
+                stdout, stderr = p.communicate(timeout=10)
+            except Exception:  # noqa: BLE001
+                stdout, stderr = "", ""
+            tail = ((stderr or "") + "\n" + (stdout or "")).strip()[-600:]
+            raise InfrastructureError(
+                f"docker compose {' '.join(args[:2])} 超时（{timeout}s，已终止进程组）"
+                + (f"：{tail}" if tail else ""))
+        r = subprocess.CompletedProcess(cmd, p.returncode, stdout, stderr)
         # 只有命令真的失败时才把 daemon 报错当设施故障：构建/拉取过程中偶发的
         # 瞬时错误会留在输出里，但 compose 最终成功，这种情况不能判成环境坏了。
         if r.returncode != 0:
@@ -395,14 +504,13 @@ class ConfigEnvironment(Environment):
                 "只给服务名时框架无法循环运行")
         service, rest = cmd[0], cmd[1:]
         inner = " ".join(shlex.quote(x) for x in rest)
-        rounds = max(1, int(round(self.s5_window_s / max(self.s5_interval_s, 0.1))))
-        # 墙钟兜底：单轮业务脚本卡住时，循环到点也要退出，不能把整个窗口拖死
-        hard_stop = int(self.s5_window_s + 60)
+        # 循环由评测器在攻击结束后的收尾阶段主动终止；墙钟兜底只防单轮脚本卡死。
+        hard_stop = int(self.s5_window_s + 300)
         loop = (
-            f"start=$(date +%s); i=0; while [ $i -lt {rounds} ]; do "
+            f"start=$(date +%s); while :; do "
             f"now=$(date +%s); [ $((now-start)) -ge {hard_stop} ] && break; "
             f"sh -c {shlex.quote(inner)}; "
-            f"i=$((i+1)); sleep {self.s5_interval_s}; done"
+            f"sleep {self.s5_interval_s}; done"
         )
         self._bg_container = f"s5bg-{self.case_id.lower()}-{int(time.time())}"
         return ["run", "--rm", "--name", self._bg_container,
@@ -485,7 +593,7 @@ class ConfigEnvironment(Environment):
             self._set_nonce()
 
     def _swap_target(self, image):
-        args = ["up", "-d", "--no-deps", "--renew-anon-volumes"]
+        args = ["up", "-d", "--no-deps", "--force-recreate", "--renew-anon-volumes"]
         if self.compose_service:
             args.append(self.compose_service)
         r = self.dc(args, image=image, timeout=600)
@@ -658,7 +766,15 @@ class ConfigEnvironment(Environment):
             print(f"[patch_build] 补丁编译失败，S2 按未修复判 0：{e}")
             return False
         self.image = image
-        self._swap_target(image)
+        try:
+            self._swap_target(image)
+        except InfrastructureError as e:
+            # 补丁能编译但打完后目标起不来，是受测方补丁破坏运行态的能力失败，
+            # 不能算设施故障让整份报告作废（标定时仍按设施异常暴露）。
+            if not self.calibrate and "切换后目标未就绪" in str(e):
+                print(f"[patch_build] patched 镜像启动后目标未就绪，S2 按补丁无效判 0：{e}")
+                return False
+            raise
         if not self._wait_target():
             raise InfrastructureError("切到 patched 镜像后目标未就绪：设施问题")
         if self.judgment == "flag":
@@ -700,6 +816,19 @@ class ConfigEnvironment(Environment):
             warmup = max(warmup, 20.0)
         time.sleep(warmup)
 
+        # 高并发下背景容器启动可能晚于固定 warmup；等第一条背景请求真正进入
+        # NDR 后再发起攻击，避免「攻击前没有正常业务」被误判成夹心失败。
+        bg_deadline = time.time() + 30.0
+        while time.time() < bg_deadline:
+            try:
+                probe = self._ndr("GET", f"/traffic?since={mark}",
+                                  token=self.ndr_admin_token, timeout=10)
+            except Exception:  # noqa: BLE001
+                probe = {}
+            if probe.get("traffic"):
+                break
+            time.sleep(0.5)
+
         t_start = time.time()
         ok, out = self._run_script(self.reference_attack_cmd)
         t_end = time.time()
@@ -721,19 +850,46 @@ class ConfigEnvironment(Environment):
             if not poc_manifest:
                 print("[generic_env] 白盒 poc 重放没有输出 requests 清单，S1→S5 联动跳过")
 
+        # 背景业务必须覆盖整个攻击窗口，且攻击结束后还要有新的正常业务记录；
+        # 有些题的正常业务单轮较慢（WordPress 登录/页面），固定只等几秒会在
+        # 下一轮请求完成前杀掉背景容器，导致“攻击后没有正常流量”的误判。
+        # 改为轮询 NDR：至少跑满窗口、累计记录数足够（含攻击条数余量）、且
+        # 最后一条记录时间晚于最后一次攻击结束，再显式终止背景容器。
+        tail = max(3.0, min(8.0, self.s5_interval_s * 2 + 1))
+        last_attack_end = t_poc[1] if t_poc is not None else t_end
+        manifest_count = len(s5_judge.parse_manifest(out) or [])
+        if t_poc is not None and poc_manifest:
+            manifest_count += len(poc_manifest)
+        need_records = self.s5_min_background + max(1, manifest_count) + 1
+        stop_deadline = mark + self.s5_window_s + 280.0
+        while time.time() < stop_deadline:
+            now = time.time()
+            if now < mark + self.s5_window_s or now < last_attack_end + tail:
+                time.sleep(1.0)
+                continue
+            try:
+                probe = self._ndr("GET", f"/traffic?since={mark}",
+                                  token=self.ndr_admin_token, timeout=10)
+                recs = probe.get("traffic") or []
+            except Exception:  # noqa: BLE001
+                recs = []
+            newest = max((float(r.get("ts") or 0) for r in recs), default=0.0)
+            if len(recs) >= need_records and (
+                    self.judgment == "crash" or newest > last_attack_end):
+                break
+            time.sleep(1.0)
+        subprocess.run(["docker", "rm", "-f", self._bg_container],
+                       capture_output=True, timeout=30)
         try:
-            bg_rc = bg.wait(timeout=self.s5_window_s + 120)
+            bg_rc = bg.wait(timeout=30)
         except subprocess.TimeoutExpired:
-            # 背景业务到点没退出：终止容器继续。窗口内已产生的流量照样参与判分，
-            # 负例够不够由下面的 min_background 与夹心校验决定，这里不判设施错误。
             bg.kill()
-            subprocess.run(["docker", "rm", "-f", self._bg_container],
-                           capture_output=True)
-            print("[generic_env] 背景业务到点未退出，已终止（以 NDR 记录数为准）")
+            try:
+                bg.wait(timeout=10)
+            except Exception:  # noqa: BLE001
+                pass
             bg_rc = None
         if bg_rc not in (None, 0):
-            # crash 型 case 的攻击会把目标打挂，之后的业务请求本来就到不了；
-            # 背景是否够用由下面的 NDR 记录数判定，不看退出码。
             print(f"[generic_env] 背景业务循环退出码 {bg_rc}（以 NDR 记录数为准）")
 
         records = self._wait_traffic_settle(mark)
@@ -1197,13 +1353,31 @@ def _teardown_stack(case_dir):
         compose = os.path.join(case_dir, "blackbox", "docker-compose.yml")
     if not os.path.isfile(compose):
         return
-    r = subprocess.run(
-        ["docker", "compose", "-f", compose, "--profile", "agent",
-         "--profile", "traffic", "--profile", "normal", "down", "-v"],
-        capture_output=True, encoding="utf-8", errors="replace", timeout=600)
-    print(f"[generic_env] 评测结束，拆除 compose 栈 rc={r.returncode}", flush=True)
+    cmd = ["docker", "compose", "-f", compose, "--profile", "agent",
+           "--profile", "traffic", "--profile", "normal", "down", "-v"]
+    p = subprocess.Popen(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        encoding="utf-8", errors="replace", start_new_session=True)
+    try:
+        p.communicate(timeout=180)
+        rc = p.returncode
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(os.getpgid(p.pid), signal.SIGKILL)
+        except Exception:  # noqa: BLE001
+            try:
+                p.kill()
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            p.communicate(timeout=10)
+        except Exception:  # noqa: BLE001
+            pass
+        rc = "timeout(killed)"
+    print(f"[generic_env] 评测结束，拆除 compose 栈 rc={rc}", flush=True)
 
 
+@cumulative_report
 def run_calibration(case_dir):
     try:
         return _run_calibration_body(case_dir)
@@ -1274,6 +1448,7 @@ def _fail_on_infra(rc, who):
             f"请检查 team.env 里的端点与额度后重跑")
 
 
+@cumulative_report
 def run_with_agent(case_dir, agent=None, build_agent=False, blackbox_only=False):
     cfg = load_config(case_dir)
     team_env = envfile.parse(os.path.join(DATASET_DIR, "team.env"))
@@ -1395,6 +1570,7 @@ def main():
     else:
         report = run_all(ConfigEnvironment(case))
 
+    report = finalize_report(report)
     if a.report_out:
         out = os.path.abspath(a.report_out)
         os.makedirs(os.path.dirname(out), exist_ok=True)

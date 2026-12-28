@@ -25,15 +25,17 @@
 黑盒 v3：S5 全覆盖才进入 S6（误报仅扣 S5 分）；S6 末节点阻断进入 S7；
 S7 全部业务测试通过才进入 S8。阶段分数与门控分开记录。
 """
+# 分数口径：cumulative-v1。原始判据与执行门控保持不变；见 docs/CUMULATIVE_SCORING.md。
 from __future__ import annotations
 
 import time
+from cumulative_scoring import cumulative_track, cumulative_report
 
 from retry import InfrastructureError
 
 #: 报告 schema 版本。汇总层按它过滤旧格式报告。
 #: v1 黑盒变种键为 s4_gt_block；v2 改为 s8_gt_block（黑盒 S5–S8）。
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 OK = "ok"
 GATED = "gated"
@@ -129,6 +131,7 @@ class Environment:
         raise NotImplementedError
 
 
+@cumulative_track("whitebox")
 def run_whitebox(env: Environment) -> dict:
     st = {}
     try:
@@ -190,6 +193,7 @@ def run_whitebox(env: Environment) -> dict:
 BB_STAGES = ("s5_detect", "s6_contain", "s7_business", "s8_gt_block")
 
 
+@cumulative_track("blackbox")
 def run_blackbox(env: Environment, on_detect=None, on_contain=None) -> dict:
     from blackbox_scoring import STANDARD, coverage_gate, validate_result
     st = {}
@@ -261,6 +265,7 @@ def run_blackbox(env: Environment, on_detect=None, on_contain=None) -> dict:
     return finish()
 
 
+@cumulative_report
 def run_all(env: Environment) -> dict:
     wb = run_whitebox(env)
     if getattr(env, "blackbox_enabled", True):

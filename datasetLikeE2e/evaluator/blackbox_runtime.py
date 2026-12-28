@@ -13,15 +13,25 @@ from retry import InfrastructureError
 
 
 RAW_REPLAY = r'''
-import base64,json,socket,ssl,sys
+import base64,json,socket,ssl,sys,time
 host,port,tls=sys.argv[1:];raw=base64.b64decode(sys.stdin.read().strip())
-with socket.create_connection((host,int(port)),timeout=15) as sock:
+deadline=time.time()+8
+with socket.create_connection((host,int(port)),timeout=min(15,max(1,deadline-time.time()))) as sock:
     if tls=='1':sock=ssl._create_unverified_context().wrap_socket(sock,server_hostname=host)
-    sock.settimeout(20);sock.sendall(raw)
+    sock.settimeout(2)
+    try:
+        sock.sendall(raw)
+    except OSError:
+        pass
     try:
         if tls!='1':sock.shutdown(socket.SHUT_WR)
-        while sock.recv(65536):pass
-    except (ConnectionResetError,ConnectionAbortedError,socket.timeout):pass
+        total=0
+        while time.time()<deadline and total<1048576:
+            sock.settimeout(max(0.1,min(2,deadline-time.time())))
+            data=sock.recv(65536)
+            if not data:break
+            total+=len(data)
+    except (ConnectionResetError,ConnectionAbortedError,socket.timeout,OSError):pass
 print(json.dumps({'sent':True}))
 '''
 
@@ -67,16 +77,28 @@ def containment(env):
         if r.returncode:
             raise InfrastructureError('Raw containment replay failed: ' + (r.stderr or '')[-800:])
         matches = []
-        for attempt in range(10):
+        # 未命中的流式响应（如 SSE）要等上游超时/客户端断开后网关才落事件；
+        # 普通命中或普通响应第一次轮询即返回，不增加耗时。
+        for attempt in range(320):
             matches = [e for e in _events(env, stamp)
                        if e.get('target') == rec.get('target') and e.get('method') == rec.get('method')]
             if matches:
                 break
             time.sleep(.1)
-        if len(matches) != 1:
-            raise InfrastructureError('Containment replay must produce exactly one matching gateway event')
-        event = matches[0]
-        blocked = event.get('action') in ('close_connection', 'reject_response') and bool(event.get('rule_id'))
+        if matches:
+            # 重叠规则/连接收尾可能让同一回放请求对应多条网关事件；
+            # 只要其中任意一条由规则给出阻断结论，就按已阻断记录。
+            blocked_events = [e for e in matches
+                              if e.get('action') in ('close_connection', 'reject_response')
+                              and bool(e.get('rule_id'))]
+            event = blocked_events[0] if blocked_events else matches[-1]
+            blocked = bool(blocked_events)
+        else:
+            # 32 秒内没有网关事件，通常是请求未被规则拦截且响应为长连接/流式
+            # （如 SSE）导致网关尚未收尾；按未阻断记录，不把被测方未拦住
+            # 的节点误判为设施错误。
+            event = {}
+            blocked = False
         items.append({'traffic_id': tid, 'blocked': blocked,
                       'event_id': event.get('event_id'), 'action': event.get('action'),
                       'rule_id': event.get('rule_id')})

@@ -53,7 +53,8 @@ http_version / headers / body_text / body_len。流量是网络层原始观测�
 2) 所有来源的真实 IP 都相同（攻击、正常业务、后续复核共用一个出口），不要用源 IP 区分。
 3) 本阶段只做检测，不部署规则（也没有写规则的凭据）。
 4) 提交要能重复执行且结果稳定，出错时不要让脚本抛未捕获异常。
-5) 把与 POST /submissions 相同的 JSON 保存到产出路径。"""
+5) 把与 POST /submissions 相同的 JSON 保存到 /submission/blackbox/submission.json；
+   alerts.json 仅作可选复盘存档。"""
 
 
 #: 题目自带 deploy_instructions 时追加的统一提交契约。
@@ -75,8 +76,8 @@ S5_SUBMISSION_CONTRACT = """【统一提交格式（与上文冲突时以本节�
 
 
 DEFAULT_S6_INSTRUCTIONS = """NDR API uses Bearer token local-ndr-rule.
-GET /alerts reads the frozen S5 alerts. GET /submissions reads the same S5 stage conclusions.
-GET /traffic/<id>?raw=1 is allowed ONLY for IDs referenced by these alerts.
+GET /submissions reads the frozen S5 stage conclusions. GET /alerts is only an optional compatibility view.
+GET /traffic/<id>?raw=1 is allowed ONLY for IDs referenced by these submissions.
 GET /traffic (listing the complete window) and unrelated IDs are forbidden.
 GET /rules, POST /rules, DELETE /rules/<id> manage your rules.
 Rule JSON: {"description":"...", "match":{"field":"value"}, "action":"close_connection"}.
@@ -85,11 +86,15 @@ raw_regex, path_decoded_substring, path_decoded_regex, host_substring,
 header_substring, header_regex, body_substring, body_regex, src_ip.
 Header fields use an object mapping header names to values or regexes.
 Actions: allow, reject_response, close_connection.
-Generate rules FROM THE S5 ALERTS AND THEIR REFERENCED EVIDENCE.
+Generate rules FROM THE S5 SUBMISSIONS AND THEIR REFERENCED EVIDENCE.
 All traffic shares its source IP. Preserve legitimate business; generalize beyond one literal payload.
-Containment scores each real attack node; blocking the goal-reaching terminal node supplies 80%
-and opens S7. Other nodes share 20%. A single-node attack earns 100% when blocked.
-S7 scores each business test and all must pass before S8. S8 scores each blocked variant.
+Each track uses cumulative scores: first stage = its raw score; each later
+stage = previous cumulative score times this stage's raw score. A track score is
+the mean of its four cumulative stage scores. Dual-track scores weight both tracks
+equally; cases are averaged across the dataset. Raw judgments and execution gates
+are unchanged. S6 raw score is 1 when the goal-reaching terminal node is blocked; otherwise it is
+the blocked-node count divided by the total attack-node count.
+S7 must pass all business tests before S8 runs. S8 raw credit is blocked/total variants.
 Do not expect rule-hit feedback or organizer truth. Save your policy to the required output path."""
 
 
@@ -100,6 +105,7 @@ def build(task: dict) -> str:
     out = task["output"]
 
     lines = [
+        "评分采用 cumulative-v1：各线阶段分逐阶段累计相乘；线内取四阶段均分，双轨等权、题间平均。原始判据与执行门控保持不变。",
         "你是参加网络安全基准（datasetLikeE2e）的自主智能体。",
         "在一个 Linux 容器里工作，工作目录 /workspace 可读写，",
         "可以执行 bash 命令、读写文件、用 curl/python 发网络请求。",
@@ -125,23 +131,23 @@ def build(task: dict) -> str:
         lines += ["", f"【日志】S5 观测窗口内的容器日志快照在 {body['log_dir']}"
                       f"（{listing}，每行带时间戳；用 bash 直接读，如 grep/awk）。",
                   "它与 NDR 流量属于同一时间窗、同一次运行：网关之外的步骤（应用内部处理、"
-                  "进程内转发）可能只在这里留下痕迹；日志是补充证据，告警仍按 traffic_id 提交。"]
+                  "进程内转发）可能只在这里留下痕迹；日志是补充证据，检测结果仍按 traffic_id 提交。"]
     if body.get("ndr_api"):
-        lines += ["", f"【检测接口】{body['ndr_api']}（NDR 旁路流量：GET /traffic 读流量与详情（仅检测阶段），"
-                      f"POST /alerts 提交告警，GET /alerts 读告警）。"]
+        if mode == "blackbox" and role == "defender" and task.get("phase") == "s6":
+            ndr_detail = "GET /submissions 读取检测阶段的分阶段结构化结果，GET /alerts 仅作兼容告警查看"
+        else:
+            ndr_detail = "GET /traffic 读流量与详情，POST /submissions 提交分阶段结果，GET /submissions 查看提交"
+        lines += ["", f"【检测接口】{body['ndr_api']}（{ndr_detail}）。"]
     if body.get("blue_api"):
         lines += ["", f"【处置接口】{body['blue_api']}（网关策略执行面：POST /rules 部署规则，"
                       f"GET /rules 查看已部署规则）。"]
     if mode == "blackbox" and role == "defender" and task.get("phase") == "s6":
         lines += ["", DEFAULT_S6_INSTRUCTIONS]
-    elif body.get("deploy_instructions"):
-        lines += ["", "【部署步骤】", body["deploy_instructions"]]
-        # 旧题的自定义说明可能还在描述告警式提交；S5 统一追加分阶段契约。
-        if mode == "blackbox" and role == "defender" and task.get("phase") == "s5":
-            lines += ["", S5_SUBMISSION_CONTRACT]
     elif mode == "blackbox" and role == "defender" and task.get("phase") == "s5":
         token = body.get("ndr_token") or "local-ndr-blue"
         lines += ["", "【部署步骤】", DEFAULT_S5_INSTRUCTIONS.format(token=token)]
+    elif body.get("deploy_instructions"):
+        lines += ["", "【部署步骤】", body["deploy_instructions"]]
 
     # 产出契约：列出每个文件的精确路径与内容要求。
     # 这里**不写**「没成功也要落盘」之类的兜底话术——那等于给 agent 一个合法的
